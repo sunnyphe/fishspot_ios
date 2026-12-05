@@ -65,14 +65,22 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | 模块 | 网页（手机版） | iOS |
 | --- | --- | --- |
 | 登录 | 手机号 + 密码 + 滑块 | 一致（滑块容差由服务端下发） |
-| 短信登录 / 注册 / 找回密码 | 支持 | 暂未实现，请用网页完成注册与改密 |
-| 相册 | 网格/列表、搜索、鱼种筛选、星标 | 一致 |
+| 短信登录 / 注册 / 找回密码 | 支持 | 一致（60 秒倒计时、发码即作废滑块票据、首次登录强制改密） |
+| 相册 | 网格/列表、搜索、鱼种筛选、星标、三档排序 | 一致 |
 | 相册卡片「地图」按钮 | 手机端已移除，桌面端保留 | 不显示（与手机端一致） |
-| 详情 | 封面展开/收起动画、左右切换、星标、改名、删除 | 有一致动效与操作 |
-| 地图 | 天地图 + 高德唤起导航 | MapKit + 点击标记查看，跳转导航未做 |
-| 上传 | 多选、EXIF 定位、进度、查重 | 多选上传，显示结果；无逐条进度条 |
-| 后台管理 | 完整 | 未实现（管理操作请在网页端） |
+| 详情 | 封面展开/收起动画、左右切换、索引、缩略图条 | 一致 |
+| 详情编辑 | 钓点改名/鱼种/备注、素材改名/星标/删除/备注、拍摄时间 | 一致 |
+| 导航 | 高德 / 百度 / 苹果三选 | 高德 / 苹果二选（`iosamap://` 优先，未装则走高德 H5） |
+| 微调坐标 | 拖大头针改素材坐标，超阈值拆新钓点 | 一致（MKMapView 拖拽 + 实时距离 + 拆分提示） |
+| 地图 | 天地图底图、侧栏钓点列表、搜索、只看星标 | MapKit（标准/卫星）、底部钓点列表、搜索、只看星标、标注显示条数 |
+| 上传 | 分片上传、断点续传、多并发、查重 | 逐条串行 + 每条进度 + 查重与失败原因；**没有断点续传** |
+| 修改密码 | 支持（需验旧密码） | 一致 |
+| 后台管理 | 完整（7 个 tab） | 未实现（管理操作请在网页端） |
 | 协议 | 弹层 | 原生 sheet，正文与网页同源打包 |
+
+> **底图差异**：网页用天地图（个人 key，日配额约 1 万次、非商用），iOS 用系统 MapKit
+> （中国大陆底图与 POI 由高德提供）。两者坐标系都是 GCJ-02 体系，钓点位置一致，
+> 但路网细节与注记风格会不同；卫星图在 iOS 上是 MapKit 自带的 `hybrid`，不额外收费。
 
 ## 接口依赖
 
@@ -82,8 +90,11 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `POST /api/auth/login` | 登录（返回 token、mediaToken） |
 | `GET /api/me` | 启动时恢复登录态 |
 | `GET /api/spots`、`GET /api/spots/{id}` | 相册与详情 |
-| `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、删除相册 |
-| `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材星标、删除 |
+| `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、鱼种、备注、删除相册 |
+| `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材改名、星标、鱼种、备注、微调坐标、删除 |
+| `GET /api/species/suggestions` | 鱼种候选（最近使用 + 常见鱼种） |
+| `POST /api/me/password` | 修改密码（返回新 token） |
+| `POST /api/auth/sms/send`、`/api/auth/login-sms`、`/api/auth/register`、`/api/auth/reset-by-sms` | 短信登录、注册、找回密码 |
 | `POST /api/upload` | multipart 上传 |
 | `GET /uploads/{key}?t=<mediaToken>` | 图片/视频（必须带签名） |
 
