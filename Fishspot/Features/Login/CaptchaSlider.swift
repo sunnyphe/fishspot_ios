@@ -3,21 +3,27 @@ import SwiftUI
 /// 滑块人机验证：服务端只下发缺口图与容差，坐标不下发，
 /// 判定通过后返回一次性凭证 captchaPass —— 与网页版 /api/auth/challenge 一致。
 ///
-/// 轨道高度、图片铺满方式都按网页的 `.cap-track`（46px、background-size:100% 100%）对齐：
-/// 图片必须是「拉伸铺满」而不是「等比填充裁剪」，否则缺口在屏幕上的位置
-/// 与判定用的百分比不是同一个基准，拖到眼看对上了也会判错。
+/// 两个关键实现约束（都是踩过的坑）：
+/// 1. 手势必须挂在一块**固定不动**的透明层上，位置用命名坐标空间里的绝对坐标算。
+///    早先把 DragGesture 挂在下层那个会跟着 offset 移动的滑块上，拖动时视图边动、
+///    手势边重启，translation 反复归零，表现就是「抖动 + 滞后于手指」。
+/// 2. 图片是「拉伸铺满」而不是「等比裁剪」：网页用的 background-size:100% 100%，
+///    判定也按百分比；等比裁剪会裁掉左右，眼看的缺口位置与判定基准不一致。
 struct CaptchaSlider: View {
     @Binding var passed: Bool
     @Binding var pass: String?
 
+    /// 父级换一张（例如验证码发出后票据作废、登录失败）时把它 +1
+    var reloadToken: Int = 0
+
     private enum Phase: Equatable { case loading, ready, failed }
+
+    private let space = "captchaTrack"
 
     @State private var phase: Phase = .loading
     @State private var challenge: CaptchaChallenge?
     @State private var image: UIImage?
     @State private var offset: CGFloat = 0
-    @State private var dragStart: CGFloat = 0
-    @State private var dragging = false
     @State private var width: CGFloat = 1
     @State private var checking = false
     @State private var loading = false
@@ -47,6 +53,17 @@ struct CaptchaSlider: View {
                             .frame(width: min(geo.size.width, offset + knob / 2))
                     }
 
+                    if phase == .ready {
+                        knobView.offset(x: offset + shake)
+                    }
+
+                    // 手势层：铺满整条轨道且永不移动，因此拖动过程中不会被打断
+                    if phase == .ready && !passed {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(drag)
+                    }
+
                     if phase == .failed {
                         Button {
                             Task { await load(force: true) }
@@ -71,12 +88,9 @@ struct CaptchaSlider: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-
-                    if phase == .ready {
-                        knobView.offset(x: offset + shake)
-                    }
                 }
                 .frame(width: geo.size.width, height: trackH)
+                .coordinateSpace(name: space)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -103,15 +117,9 @@ struct CaptchaSlider: View {
             }
         }
         .task { await load() }
-        // 登录失败时 LoginView 会把 passed 置回 false：这时服务端的一次性票据已经作废，
-        // 滑块必须回到起点并换一张图，否则界面停在右侧看图是「已通过」。
-        .onChange(of: passed) { nowPassed in
-            if !nowPassed && phase == .ready && offset > 0 {
-                offset = 0
-                dragStart = 0
-                tip = "按住滑块，拖到缺口处"
-                Task { await load(force: true) }
-            }
+        .onChange(of: reloadToken) { _ in
+            offset = 0
+            Task { await load(force: true) }
         }
     }
 
@@ -129,28 +137,25 @@ struct CaptchaSlider: View {
                     .foregroundColor(passed ? .white : Theme.primaryDark)
             )
             .shadow(color: Theme.ink.opacity(0.12), radius: 4, x: 0, y: 2)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard phase == .ready, !passed, !checking else { return }
-                        if !dragging {
-                            dragging = true
-                            dragStart = offset
-                        }
-                        let maxX = max(0, width - knob)
-                        let raw = dragStart + value.translation.width
-                        offset = min(max(0, raw), maxX)
-                    }
-                    .onEnded { _ in
-                        dragging = false
-                        guard phase == .ready, !passed, !checking else { return }
-                        if offset <= 0.5 {
-                            offset = 0
-                            return
-                        }
-                        Task { await submit() }
-                    }
-            )
+            .allowsHitTesting(false)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
+            .onChanged { v in
+                guard phase == .ready, !passed, !checking else { return }
+                let maxX = max(0, width - knob)
+                let next = min(max(0, v.location.x - knob / 2), maxX)
+                if abs(next - offset) > 0.01 { offset = next }
+            }
+            .onEnded { _ in
+                guard phase == .ready, !passed, !checking else { return }
+                if offset <= 0.5 {
+                    offset = 0
+                    return
+                }
+                Task { await submit() }
+            }
     }
 
     // MARK: - 加载
@@ -163,7 +168,6 @@ struct CaptchaSlider: View {
         challenge = nil
         image = nil
         offset = 0
-        dragStart = 0
         passed = false
         pass = nil
         tip = "正在加载验证…"
@@ -218,7 +222,6 @@ struct CaptchaSlider: View {
                 passed = false
                 tip = (r.expired == true) ? "验证已过期，正在换一张…" : "没对上，再试一次"
                 offset = 0
-                dragStart = 0
                 withAnimation(.default) { shake = 6 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                     withAnimation(.default) { shake = 0 }
@@ -229,7 +232,6 @@ struct CaptchaSlider: View {
         } catch {
             tip = "校验失败：\(error.localizedDescription)"
             offset = 0
-            dragStart = 0
         }
     }
 

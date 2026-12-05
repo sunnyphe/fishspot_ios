@@ -28,6 +28,8 @@ struct RootView: View {
                 }
             } else if app.account == nil {
                 LoginView()
+            } else if app.mustChangePwd {
+                ForcePwdView()
             } else {
                 MainView()
             }

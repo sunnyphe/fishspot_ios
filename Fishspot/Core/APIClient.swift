@@ -175,6 +175,21 @@ final class APIClient {
         return CaptchaChallenge(id: id, img: img, ttl: ttl, tol: tol)
     }
 
+    // MARK: - 短信
+
+    /// 下发短信验证码：服务端要求先过滑块（captchaPass 一次性），防止被当短信网关刷。
+    func sendSMS(phone: String, scene: String, captchaPass: String?) async throws -> SmsSendResponse {
+        var req = URLRequest(url: url("/api/auth/sms/send"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "phone": phone,
+            "scene": scene,
+            "captchaPass": captchaPass ?? "",
+        ])
+        return try decode(try await send(req))
+    }
+
     // MARK: - 上传（multipart）
 
     func upload(files: [(name: String, data: Data, mime: String)],

@@ -20,6 +20,13 @@ struct LoginResponse: Codable {
     let autoName: Bool?
 }
 
+struct SmsSendResponse: Codable {
+    let ok: Bool?
+    let ttl: Int?
+    let cooldown: Int?
+    let debugCode: String?
+}
+
 struct MediaItem: Codable, Identifiable, Equatable {
     let id: Int
     let spot_id: Int?

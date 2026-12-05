@@ -13,6 +13,7 @@ struct SimpleOK: Codable {
 @MainActor
 final class AppState: ObservableObject {
     @Published var account: Account?
+    @Published var mustChangePwd = false
     @Published var spots: [Spot] = []
     @Published var facets: [SpeciesFacet] = []
     @Published var query: String = ""
@@ -72,7 +73,8 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me")
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            await loadSpots()
+            mustChangePwd = (me.mustChangePwd ?? 0) == 1
+            if !mustChangePwd { await loadSpots() }
         } catch {
             Keychain.delete("fs_token")
             APIClient.shared.token = nil
@@ -81,19 +83,78 @@ final class AppState: ObservableObject {
         }
     }
 
-    func login(phone: String, password: String, captchaPass: String?) async throws {
-        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/login", json: [
-            "phone": phone,
-            "password": password,
-            "captchaPass": captchaPass ?? "",
-        ])
+    // MARK: - 登录与注册
+
+    /// 四种入口（密码登录 / 验证码登录 / 注册 / 找回密码）拿到的都是同一份
+    /// {token, account}，登录态收口在这里，避免每个入口各写一遍。
+    private func applyAuth(_ resp: LoginResponse) async {
         APIClient.shared.token = resp.token
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
         account = resp.account
         Keychain.save(resp.token, for: "fs_token")
+        mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
-        await loadSpots()
+        if !mustChangePwd { await loadSpots() }
+    }
+
+    @discardableResult
+    func login(phone: String, password: String, captchaPass: String?) async throws -> LoginResponse {
+        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/login", json: [
+            "phone": phone,
+            "password": password,
+            "captchaPass": captchaPass ?? "",
+        ])
+        await applyAuth(resp)
+        return resp
+    }
+
+    @discardableResult
+    func loginSMS(phone: String, code: String) async throws -> LoginResponse {
+        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/login-sms", json: [
+            "phone": phone,
+            "code": code,
+        ])
+        await applyAuth(resp)
+        return resp
+    }
+
+    @discardableResult
+    func register(phone: String, code: String, password: String) async throws -> LoginResponse {
+        // 昵称由后端自动分配（钓友xxxx），与网页端一致；注册后可在「用户」里改
+        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/register", json: [
+            "name": "",
+            "phone": phone,
+            "password": password,
+            "password2": password,
+            "smsCode": code,
+        ])
+        await applyAuth(resp)
+        if resp.autoName == true, !resp.account.name.isEmpty {
+            showToast("注册成功，昵称「\(resp.account.name)」")
+        }
+        return resp
+    }
+
+    @discardableResult
+    func resetBySMS(phone: String, code: String, password: String) async throws -> LoginResponse {
+        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/reset-by-sms", json: [
+            "phone": phone,
+            "code": code,
+            "password": password,
+            "password2": password,
+        ])
+        await applyAuth(resp)
+        return resp
+    }
+
+    /// 首次登录被要求改密（管理员重置过密码）：改完服务端会重新签发 token
+    func changePassword(old: String, new: String) async throws {
+        let resp: LoginResponse = try await APIClient.shared.post("/api/me/password", json: [
+            "oldPassword": old,
+            "password": new,
+        ])
+        await applyAuth(resp)
     }
 
     func logout() {
@@ -102,6 +163,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = nil
         token = nil
         account = nil
+        mustChangePwd = false
         spots = []
         facets = []
         openedSpot = nil
