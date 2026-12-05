@@ -109,35 +109,69 @@ struct AlbumView: View {
     // MARK: - 筛选
 
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(app.filters, id: \.self) { name in
-                    let active = app.filter == name
-                    let count = facetCount(name)
-                    Button {
-                        app.filter = name
-                    } label: {
-                        HStack(spacing: 4) {
-                            if name == "星标" {
-                                Image(systemName: active ? "star.fill" : "star")
-                                    .font(.system(size: 10))
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(app.filters, id: \.self) { name in
+                        let active = app.filter == name
+                        let count = facetCount(name)
+                        Button {
+                            app.filter = name
+                        } label: {
+                            HStack(spacing: 4) {
+                                if name == "星标" {
+                                    Image(systemName: active ? "star.fill" : "star")
+                                        .font(.system(size: 10))
+                                }
+                                Text(count > 0 && name != "全部" && name != "星标" ? "\(name) \(count)" : name)
+                                    .font(.system(size: 12.5, weight: active ? .semibold : .regular))
                             }
-                            Text(count > 0 && name != "全部" && name != "星标" ? "\(name) \(count)" : name)
-                                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                            .foregroundColor(active ? .white : Theme.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(active ? Theme.primary : Color.white)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(active ? Color.clear : Theme.line, lineWidth: 1)
+                            )
                         }
-                        .foregroundColor(active ? .white : Theme.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(active ? Theme.primary : Color.white)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(active ? Color.clear : Theme.line, lineWidth: 1)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 1)
+            }
+
+            sortMenu
+        }
+    }
+
+    /// 排序：网页是 filter-bar 末尾的下拉框，手机端固定在右侧不跟着 chips 滚
+    private var sortMenu: some View {
+        Menu {
+            ForEach(SpotSort.allCases) { s in
+                Button {
+                    app.setSort(s)
+                } label: {
+                    if app.sort == s {
+                        Label(s.label, systemImage: "checkmark")
+                    } else {
+                        Text(s.label)
+                    }
                 }
             }
-            .padding(.vertical, 1)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(app.sort.label)
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundColor(Theme.primaryDark)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(Color.white)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
         }
     }
 
@@ -192,7 +226,7 @@ struct SpotCard: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !spot.speciesList.isEmpty {
+                if !spot.speciesList.isEmpty || (spot.starredMedia ?? 0) > 0 {
                     HStack(spacing: 5) {
                         ForEach(spot.speciesList.prefix(3), id: \.self) { sp in
                             Text(sp)
@@ -201,6 +235,16 @@ struct SpotCard: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
                                 .background(Theme.chipBg)
+                                .clipShape(Capsule())
+                        }
+                        // 素材被星标的条数，与网页 `★ N` 那个 tag 一致
+                        if let starred = spot.starredMedia, starred > 0 {
+                            Text("★ \(starred)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(Color(hex: 0x8A6414))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color(hex: 0xFBF0DC))
                                 .clipShape(Capsule())
                         }
                     }

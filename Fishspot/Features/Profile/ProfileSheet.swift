@@ -6,6 +6,7 @@ struct ProfileSheet: View {
 
     @State private var legalDoc: LegalDoc?
     @State private var confirmLogout = false
+    @State private var showPwd = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +32,9 @@ struct ProfileSheet: View {
         }
         .sheet(item: $legalDoc) { doc in
             LegalView(doc: doc)
+        }
+        .sheet(isPresented: $showPwd) {
+            ChangePwdView()
         }
         .confirmationDialog("确定退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
@@ -78,6 +82,10 @@ struct ProfileSheet: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
+            row(icon: "lock.rotation", title: "修改密码") {
+                showPwd = true
+            }
+            divider
             row(icon: "doc.text", title: "用户协议") {
                 legalDoc = LegalDoc.load(.terms)
             }

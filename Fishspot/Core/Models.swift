@@ -86,6 +86,8 @@ struct Spot: Codable, Identifiable, Equatable {
     let media: [MediaItem]?
 
     var starOn: Bool { (star ?? 0) == 1 }
+    /// 「星标」筛选与排序的口径：钓点本身星标，或其中素材被星标
+    var isStarred: Bool { starOn || ((starredMedia ?? 0) > 0) }
     var items: [MediaItem] { media ?? [] }
     var count: Int { itemCount ?? (media?.count ?? 0) }
     var speciesList: [String] { species ?? [] }
@@ -167,4 +169,89 @@ struct UploadResult: Codable {
 
 struct UploadResponse: Codable {
     let results: [UploadResult]
+}
+
+// MARK: - 鱼种与排序
+
+struct SpeciesItem: Codable, Identifiable, Equatable {
+    let name: String
+    let count: Int?
+    let used: Bool?
+    var id: String { name }
+    var isUsed: Bool { used ?? false }
+}
+
+struct SpeciesSuggestions: Codable {
+    let items: [SpeciesItem]
+}
+
+/// 相册排序，与网页 `.filter-bar select[data-sort]` 的三项一致
+enum SpotSort: String, CaseIterable, Identifiable {
+    case latest, items, star
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .latest: return "最近拍摄"
+        case .items: return "素材最多"
+        case .star: return "星标优先"
+        }
+    }
+}
+
+/// 删除单条素材的返回：钓点可能因为删空而被一并回收
+struct DeleteMediaResponse: Codable {
+    let ok: Bool?
+    let spotId: Int?
+    let spotDeleted: Bool?
+}
+
+// MARK: - 局部更新（避免每次小改动都整表重拉）
+
+extension Spot {
+    func with(star: Int? = nil, name: String? = nil, note: String? = nil,
+              species: [String]? = nil, media: [MediaItem]? = nil) -> Spot {
+        Spot(
+            id: id,
+            name: name ?? self.name,
+            lat: lat,
+            lng: lng,
+            place: place,
+            note: note ?? self.note,
+            star: star ?? self.star,
+            itemCount: itemCount,
+            photoCount: photoCount,
+            videoCount: videoCount,
+            species: species ?? self.species,
+            hasVideo: hasVideo,
+            starredMedia: starredMedia,
+            latest: latest,
+            coverUrl: coverUrl,
+            media: media ?? self.media
+        )
+    }
+}
+
+extension MediaItem {
+    func with(star: Int? = nil, title: String? = nil, note: String? = nil, species: String? = nil) -> MediaItem {
+        MediaItem(
+            id: id,
+            spot_id: spot_id,
+            kind: kind,
+            title: title ?? self.title,
+            shot_at: shot_at,
+            lat: lat,
+            lng: lng,
+            species: species ?? self.species,
+            note: note ?? self.note,
+            duration: duration,
+            star: star ?? self.star,
+            storage_key: storage_key,
+            thumb_key: thumb_key,
+            poster_key: poster_key,
+            view_key: view_key,
+            play_key: play_key
+        )
+    }
 }

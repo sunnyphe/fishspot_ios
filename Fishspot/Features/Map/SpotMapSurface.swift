@@ -7,6 +7,8 @@ final class SpotAnnotation: NSObject, MKAnnotation {
     let spotID: Int
     let title: String?
     let subtitle: String?
+    let count: Int
+    let hasVideo: Bool
     let coordinate: CLLocationCoordinate2D
 
     init?(spot: Spot) {
@@ -14,6 +16,8 @@ final class SpotAnnotation: NSObject, MKAnnotation {
         spotID = spot.id
         title = spot.name
         subtitle = spot.place
+        count = spot.count
+        hasVideo = spot.hasVideoFlag
         coordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
     }
 }
@@ -25,6 +29,9 @@ struct SpotMapSurface: UIViewRepresentable {
     let spots: [Spot]
     let selectedID: Int?
     let mapType: MKMapType
+    /// 需要居中到某个坐标（从详情页「在地图中查看」或点列表项过来）
+    let focus: CLLocationCoordinate2D?
+    let focusToken: Int
     let onSelect: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -59,6 +66,16 @@ struct SpotMapSurface: UIViewRepresentable {
             mv.addAnnotations(want)
         }
 
+        // 指定了居中目标就跟着它走（token 变了才执行，避免每次重绘重置视野）
+        if let f = focus, context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            context.coordinator.didCenter = true
+            mv.setRegion(
+                MKCoordinateRegion(center: f, latitudinalMeters: 12000, longitudinalMeters: 12000),
+                animated: true
+            )
+        }
+
         // 首次进入：以第一个有坐标的钓点为圆心
         if !context.coordinator.didCenter, let first = want.first {
             context.coordinator.didCenter = true
@@ -84,6 +101,7 @@ struct SpotMapSurface: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: SpotMapSurface
         var didCenter = false
+        var lastFocusToken = -1
 
         init(_ parent: SpotMapSurface) {
             self.parent = parent
@@ -97,8 +115,11 @@ struct SpotMapSurface: UIViewRepresentable {
             v.annotation = ann
             v.canShowCallout = false
             v.markerTintColor = UIColor(Theme.primary)
-            v.glyphImage = UIImage(systemName: "fish.fill")
+            // 用素材条数当标记文字，和网页 pin 上的「12 ▶」同一个信息量
+            v.glyphText = "\(ann.count)" + (ann.hasVideo ? "▶" : "")
             v.glyphTintColor = .white
+            v.titleVisibility = .hidden
+            v.subtitleVisibility = .hidden
             v.displayPriority = .defaultHigh
             return v
         }

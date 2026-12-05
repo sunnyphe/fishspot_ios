@@ -19,11 +19,17 @@ final class AppState: ObservableObject {
     @Published var query: String = ""
     @Published var filter: String = "全部"
     @Published var listMode: Bool = false
+    /// 排序：与网页 `?sort=` 三档一致，本地生效（列表已全量加载，切排序不必再打接口）
+    @Published var sort: SpotSort = SpotSort(rawValue: UserDefaults.standard.string(forKey: "fs_sort") ?? "") ?? .latest
+    /// 鱼种候选（接口按「最近使用」+「常见鱼种」给，不本地过滤）
+    @Published var speciesCandidates: [SpeciesItem] = []
     @Published var tab: MainTab = .album
     @Published var isBooting = true
     @Published var loading = false
     @Published var toast: String?
     @Published var openedSpot: Spot?
+    /// 从详情页「在地图中查看」跳过来时要居中的钓点
+    @Published var focusSpotID: Int?
     @Published var showProfile = false
     @Published var showUpload = false
     @Published var justLoggedIn = false
@@ -59,7 +65,36 @@ final class AppState: ObservableObject {
                 return hay.joined(separator: " ").lowercased().contains(q)
             }
         }
-        return list
+        return sorted(list)
+    }
+
+    /// 与服务端 `/api/spots` 的 sort 规则一致；Swift 的 sort 不稳定，
+    /// 所以用原始下标兜底，保证「素材最多 / 星标优先」里的并列项顺序不乱跳。
+    private func sorted(_ list: [Spot]) -> [Spot] {
+        switch sort {
+        case .latest:
+            return list.enumerated().sorted { a, b in
+                let al = a.element.latest ?? "", bl = b.element.latest ?? ""
+                return al == bl ? a.offset < b.offset : al > bl
+            }.map(\.element)
+        case .items:
+            return list.enumerated().sorted { a, b in
+                let ac = a.element.count, bc = b.element.count
+                return ac == bc ? a.offset < b.offset : ac > bc
+            }.map(\.element)
+        case .star:
+            return list.enumerated().sorted { a, b in
+                let av = a.element.isStarred ? 1 : 0
+                let bv = b.element.isStarred ? 1 : 0
+                return av == bv ? a.offset < b.offset : av > bv
+            }.map(\.element)
+        }
+    }
+
+    func setSort(_ next: SpotSort) {
+        guard sort != next else { return }
+        sort = next
+        UserDefaults.standard.set(next.rawValue, forKey: "fs_sort")
     }
 
     // MARK: - 生命周期
@@ -269,6 +304,134 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - 编辑（鱼种 / 备注 / 素材）
+
+    func loadSpeciesCandidates() async {
+        guard speciesCandidates.isEmpty else { return }
+        do {
+            let r: SpeciesSuggestions = try await APIClient.shared.get("/api/species/suggestions")
+            speciesCandidates = r.items
+        } catch {
+            // 候选拉不到不阻塞：用户可以手动输入
+        }
+    }
+
+    /// 鱼种在库里是以「、」分隔的一句文本
+    private func speciesText(_ list: [String]) -> String {
+        list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "、")
+    }
+
+    func setSpotSpecies(_ spot: Spot, species: [String]) async {
+        let text = speciesText(species)
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["species": text])
+            let list = species.filter { !$0.isEmpty }
+            replace(spot.id) { $0.with(species: list) }
+            showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func setSpotNote(_ spot: Spot, note: String) async {
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= 200 else { showToast("备注最多 200 字"); return }
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["note": text])
+            replace(spot.id) { $0.with(note: text) }
+            showToast(text.isEmpty ? "已清空备注" : "备注已保存")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func renameMedia(_ media: MediaItem, in spot: Spot, to title: String) async {
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...20).contains(text.count) else { showToast("名称需为 1–20 字"); return }
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["title": text])
+            updateMedia(spot.id, media.id) { $0.with(title: text) }
+            showToast("已保存新名称")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func setMediaNote(_ media: MediaItem, in spot: Spot, note: String) async {
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= 200 else { showToast("备注最多 200 字"); return }
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["note": text])
+            updateMedia(spot.id, media.id) { $0.with(note: text) }
+            showToast(text.isEmpty ? "已清空备注" : "备注已保存")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func setMediaSpecies(_ media: MediaItem, in spot: Spot, species: [String]) async {
+        let text = speciesText(species)
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["species": text])
+            updateMedia(spot.id, media.id) { $0.with(species: text) }
+            await refreshSpot(spot.id)
+            showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    /// 星标素材：本地先翻转，避免整表重拉导致缩略图闪
+    func toggleMediaStarInPlace(_ media: MediaItem, in spot: Spot) async {
+        let next = !media.starOn
+        updateMedia(spot.id, media.id) { $0.with(star: next ? 1 : 0) }
+        do {
+            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["star": next])
+            await refreshSpot(spot.id)
+        } catch {
+            updateMedia(spot.id, media.id) { $0.with(star: next ? 0 : 1) }
+            showToast(error.localizedDescription)
+        }
+    }
+
+    /// 删除单条素材；钓点被删空时返回 true，调用方需要关闭详情页
+    @discardableResult
+    func removeMedia(_ media: MediaItem, from spot: Spot) async -> Bool {
+        do {
+            let r: DeleteMediaResponse = try await APIClient.shared.delete("/api/media/\(media.id)")
+            if r.spotDeleted == true {
+                spots.removeAll { $0.id == spot.id }
+                openedSpot = nil
+                showToast("已删除，钓点已空一并移除")
+                return true
+            }
+            await refreshSpot(spot.id)
+            showToast("已删除")
+            return false
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    private func replace(_ spotID: Int, _ transform: (Spot) -> Spot) {
+        if let i = spots.firstIndex(where: { $0.id == spotID }) {
+            spots[i] = transform(spots[i])
+        }
+        if openedSpot?.id == spotID, let o = openedSpot {
+            openedSpot = transform(o)
+        }
+    }
+
+    private func updateMedia(_ spotID: Int, _ mediaID: Int, _ transform: (MediaItem) -> MediaItem) {
+        replace(spotID) { spot in
+            let list = spot.items.map { $0.id == mediaID ? transform($0) : $0 }
+            return spot.with(media: list)
+        }
+    }
+
     // MARK: - 提示
 
     func showToast(_ text: String) {
@@ -278,29 +441,5 @@ final class AppState: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             if self?.toast == current { self?.toast = nil }
         }
-    }
-}
-
-extension Spot {
-    /// 局部更新：星标、改名这类小改动不重新拉列表
-    func with(star: Int? = nil, name: String? = nil) -> Spot {
-        Spot(
-            id: id,
-            name: name ?? self.name,
-            lat: lat,
-            lng: lng,
-            place: place,
-            note: note,
-            star: star ?? self.star,
-            itemCount: itemCount,
-            photoCount: photoCount,
-            videoCount: videoCount,
-            species: species,
-            hasVideo: hasVideo,
-            starredMedia: starredMedia,
-            latest: latest,
-            coverUrl: coverUrl,
-            media: media
-        )
     }
 }

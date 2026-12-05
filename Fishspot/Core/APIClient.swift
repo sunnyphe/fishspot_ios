@@ -288,9 +288,12 @@ final class APIClient {
 
     // MARK: - 上传（multipart）
 
-    func upload(files: [(name: String, data: Data, mime: String)],
+    /// 单文件上传，带进度回调。网页端是分片+断点续传，
+    /// iOS 这边改成「一条一条传」，既能逐条给状态，也不必为续传维护本地队列。
+    func upload(file: (name: String, data: Data, mime: String),
                 species: String = "",
-                note: String = "") async throws -> UploadResponse {
+                note: String = "",
+                onProgress: ((Double) -> Void)? = nil) async throws -> UploadResponse {
         let boundary = "Boundary-\(UUID().uuidString)"
         var body = Data()
 
@@ -298,13 +301,11 @@ final class APIClient {
             if let d = s.data(using: .utf8) { body.append(d) }
         }
 
-        for f in files {
-            line("--\(boundary)\r\n")
-            line("Content-Disposition: form-data; name=\"files\"; filename=\"\(f.name)\"\r\n")
-            line("Content-Type: \(f.mime)\r\n\r\n")
-            body.append(f.data)
-            line("\r\n")
-        }
+        line("--\(boundary)\r\n")
+        line("Content-Disposition: form-data; name=\"files\"; filename=\"\(file.name)\"\r\n")
+        line("Content-Type: \(file.mime)\r\n\r\n")
+        body.append(file.data)
+        line("\r\n")
         if !species.isEmpty {
             line("--\(boundary)\r\n")
             line("Content-Disposition: form-data; name=\"species\"\r\n\r\n")
@@ -320,8 +321,53 @@ final class APIClient {
         var req = URLRequest(url: url("/api/upload"))
         req.httpMethod = "POST"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let t = token {
+            req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
+        }
         req.timeoutInterval = 300
-        return try decode(try await send(req))
+
+        let delegate = onProgress.map { UploadProgressDelegate($0) }
+        let (data, response) = try await session.upload(for: req, from: body, delegate: delegate)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.network("网络异常，请稍后再试")
+        }
+        if http.statusCode >= 400 {
+            if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
+                throw APIError.server(body.detail)
+            }
+            throw APIError.server("上传失败（\(http.statusCode)）")
+        }
+        return try decode(data)
+    }
+
+    /// 兼容旧调用：多文件一次性提交
+    func upload(files: [(name: String, data: Data, mime: String)],
+                species: String = "",
+                note: String = "") async throws -> UploadResponse {
+        var all: [UploadResult] = []
+        for f in files {
+            let r = try await upload(file: f, species: species, note: note)
+            all.append(contentsOf: r.results)
+        }
+        return UploadResponse(results: all)
+    }
+}
+
+/// 上传进度：URLSession 的 didSendBodyData 是发送侧的字节数，
+/// 用来驱动进度条足够，不代表服务端已处理完。
+final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+    private let handler: (Double) -> Void
+
+    init(_ handler: @escaping (Double) -> Void) {
+        self.handler = handler
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        handler(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
     }
 }
