@@ -103,6 +103,16 @@ struct CaptchaSlider: View {
             }
         }
         .task { await load() }
+        // 登录失败时 LoginView 会把 passed 置回 false：这时服务端的一次性票据已经作废，
+        // 滑块必须回到起点并换一张图，否则界面停在右侧看图是「已通过」。
+        .onChange(of: passed) { nowPassed in
+            if !nowPassed && phase == .ready && offset > 0 {
+                offset = 0
+                dragStart = 0
+                tip = "按住滑块，拖到缺口处"
+                Task { await load(force: true) }
+            }
+        }
     }
 
     private var knobView: some View {
