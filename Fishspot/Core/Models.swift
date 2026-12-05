@@ -171,6 +171,39 @@ struct UploadResponse: Codable {
     let results: [UploadResult]
 }
 
+// MARK: - 分片上传（断点续传）
+
+/// `/api/upload/resumable/init` 的返回
+struct ResumableSession: Codable {
+    let uploadId: String
+    let chunkSize: Int
+    let totalChunks: Int
+    let received: [Int]?
+}
+
+/// `/api/upload/resumable/{id}` 的返回：`status` 为 uploading / processing / completed
+struct ResumableState: Codable {
+    let uploadId: String
+    let status: String
+    let totalChunks: Int
+    let chunkSize: Int
+    let received: [Int]?
+    let result: UploadResult?
+}
+
+/// 单个分片 PUT 的返回
+struct ResumableAck: Codable {
+    let uploadId: String?
+    let received: [Int]?
+    let totalChunks: Int?
+}
+
+/// `/complete` 的返回
+struct ResumableDone: Codable {
+    let status: String?
+    let result: UploadResult?
+}
+
 // MARK: - 鱼种与排序
 
 struct SpeciesItem: Codable, Identifiable, Equatable {

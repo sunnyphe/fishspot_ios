@@ -36,6 +36,17 @@ final class AppState: ObservableObject {
 
     private(set) var token: String?
 
+    init() {
+        // 上传队列是单例，跑完一批（含被系统掐断后续传完成）时刷新相册
+        UploadManager.shared.onBatchDone = { [weak self] ok in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.loadSpots()
+                self.showToast("上传完成 \(ok) 项")
+            }
+        }
+    }
+
     var versionText: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -109,7 +120,11 @@ final class AppState: ObservableObject {
             account = me
             APIClient.shared.mediaToken = me.mediaToken
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
-            if !mustChangePwd { await loadSpots() }
+            if !mustChangePwd {
+                await loadSpots()
+                // 上次没传完的任务，登录态恢复后立刻续传
+                UploadManager.shared.activate(accountId: me.id)
+            }
         } catch {
             Keychain.delete("fs_token")
             APIClient.shared.token = nil
@@ -130,7 +145,10 @@ final class AppState: ObservableObject {
         Keychain.save(resp.token, for: "fs_token")
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
-        if !mustChangePwd { await loadSpots() }
+        if !mustChangePwd {
+            await loadSpots()
+            UploadManager.shared.activate(accountId: resp.account.id)
+        }
     }
 
     @discardableResult
@@ -193,6 +211,7 @@ final class AppState: ObservableObject {
     }
 
     func logout() {
+        UploadManager.shared.suspend()
         Keychain.delete("fs_token")
         APIClient.shared.token = nil
         APIClient.shared.mediaToken = nil

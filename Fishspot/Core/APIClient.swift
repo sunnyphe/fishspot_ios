@@ -4,10 +4,21 @@ enum APIError: LocalizedError {
     case server(String)
     case network(String)
     case decoding(String)
+    /// 401：token 失效或被踢下线（登录接口的「账号或密码错误」不算，走 server）
+    case unauthorized(String)
+    /// 404：上传会话已被服务端清理、手机号未注册等
+    case notFound(String)
+    /// 409：上传会话正在处理 / 分片不齐等，属于「等一会儿再试」
+    case conflict(String)
 
     var errorDescription: String? {
         switch self {
-        case .server(let m), .network(let m), .decoding(let m): return m
+        case .server(let m): return m
+        case .network(let m): return m
+        case .decoding(let m): return m
+        case .unauthorized(let m): return m
+        case .notFound(let m): return m
+        case .conflict(let m): return m
         }
     }
 }
@@ -153,17 +164,19 @@ final class APIClient {
 
     // MARK: - 基础请求
 
-    /// - Parameter attempts: 仅 GET 会重试；POST/PATCH/DELETE 保持一次，
-    ///   避免上传、星标这类非幂等请求被重复提交。
-    func send(_ request: URLRequest, attempts: Int = 1) async throws -> Data {
+    /// - Parameter attempts: 默认只有 GET 会重试；POST/PATCH/DELETE 保持一次，
+    ///   避免上传、星标这类非幂等请求被重复提交。分片 PUT 是幂等的（服务端按序号覆盖），
+    ///   调用方可以显式传 `retryable: true` 让它也重试。
+    func send(_ request: URLRequest, attempts: Int = 1, retryable: Bool? = nil) async throws -> Data {
         var req = request
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let authed = req.value(forHTTPHeaderField: "Authorization") != nil
         if let t = token {
             req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         }
 
-        let canRetry = ((req.httpMethod ?? "GET") == "GET")
+        let canRetry = retryable ?? ((req.httpMethod ?? "GET") == "GET")
         let total = max(1, canRetry ? attempts : 1)
         var lastError: Error = APIError.network("网络异常，请稍后再试")
 
@@ -177,15 +190,13 @@ final class APIClient {
                     throw APIError.network("网络异常，请稍后再试")
                 }
                 if http.statusCode >= 500 {
-                    lastError = APIError.server("服务暂时不可用（\(http.statusCode)）")
+                    // 5xx 归到 network：调用方按「可重试」处理；server 只留给 4xx 的确定性错误
+                    lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
                     if i < total - 1 { continue }
                     throw lastError
                 }
                 if http.statusCode >= 400 {
-                    if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
-                        throw APIError.server(body.detail)
-                    }
-                    throw APIError.server("请求失败（\(http.statusCode)）")
+                    throw classify(data, code: http.statusCode, authed: authed)
                 }
                 return data
             } catch let e as URLError {
@@ -193,6 +204,7 @@ final class APIClient {
                 lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
                 if i == total - 1 { throw lastError }
             } catch let e as APIError {
+                // 4xx 是确定性结果，重试没意义；5xx 在上面已经自己 continue 过了
                 throw e
             } catch is CancellationError {
                 throw CancellationError()
@@ -201,6 +213,38 @@ final class APIClient {
             }
         }
         throw lastError
+    }
+
+    /// 把 4xx 的响应体翻成人话，并按语义分类（401 只有「带 token 的请求」才算掉线，
+    /// 否则登录页输错密码也会被显示成「登录已过期」）。
+    private func classify(_ data: Data, code: Int, authed: Bool) -> APIError {
+        let msg = serverMessage(data, code: code)
+        switch code {
+        case 401 where authed: return .unauthorized(msg)
+        case 404: return .notFound(msg)
+        case 409: return .conflict(msg)
+        default: return .server(msg)
+        }
+    }
+
+    /// 服务端的 `detail` 可能是字符串，也可能是 `{"message": "...", "missing": [...]}` 这类对象，
+    /// 分片接口就用到了后者，不能只按字符串解。
+    private func serverMessage(_ data: Data, code: Int) -> String {
+        if let body = try? JSONDecoder().decode(ErrorBody.self, from: data), !body.detail.isEmpty {
+            return body.detail
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let s = obj["detail"] as? String, !s.isEmpty { return s }
+            if let d = obj["detail"] as? [String: Any] {
+                if let m = d["message"] as? String, !m.isEmpty {
+                    if let missing = d["missing"] as? [Int], !missing.isEmpty {
+                        return "\(m)（缺 \(missing.count) 个分片）"
+                    }
+                    return m
+                }
+            }
+        }
+        return "请求失败（\(code)）"
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -286,88 +330,45 @@ final class APIClient {
         return try decode(try await send(req))
     }
 
-    // MARK: - 上传（multipart）
+    // MARK: - 分片上传 / 断点续传
 
-    /// 单文件上传，带进度回调。网页端是分片+断点续传，
-    /// iOS 这边改成「一条一条传」，既能逐条给状态，也不必为续传维护本地队列。
-    func upload(file: (name: String, data: Data, mime: String),
-                species: String = "",
-                note: String = "",
-                onProgress: ((Double) -> Void)? = nil) async throws -> UploadResponse {
-        let boundary = "Boundary-\(UUID().uuidString)"
-        var body = Data()
-
-        func line(_ s: String) {
-            if let d = s.data(using: .utf8) { body.append(d) }
-        }
-
-        line("--\(boundary)\r\n")
-        line("Content-Disposition: form-data; name=\"files\"; filename=\"\(file.name)\"\r\n")
-        line("Content-Type: \(file.mime)\r\n\r\n")
-        body.append(file.data)
-        line("\r\n")
-        if !species.isEmpty {
-            line("--\(boundary)\r\n")
-            line("Content-Disposition: form-data; name=\"species\"\r\n\r\n")
-            line(species + "\r\n")
-        }
-        if !note.isEmpty {
-            line("--\(boundary)\r\n")
-            line("Content-Disposition: form-data; name=\"note\"\r\n\r\n")
-            line(note + "\r\n")
-        }
-        line("--\(boundary)--\r\n")
-
-        var req = URLRequest(url: url("/api/upload"))
+    /// 打开一个上传会话。服务端按 4MB 切片，返回 `received`（已收到的分片序号）。
+    /// 注意：同一个文件重复调 init 会新建一个会话，所以只在本地没有 uploadId 时才调。
+    func resumableInit(filename: String, size: Int, species: String, note: String) async throws -> ResumableSession {
+        var req = URLRequest(url: url("/api/upload/resumable/init"))
         req.httpMethod = "POST"
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let t = token {
-            req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
-        }
-        req.timeoutInterval = 300
-
-        let delegate = onProgress.map { UploadProgressDelegate($0) }
-        let (data, response) = try await session.upload(for: req, from: body, delegate: delegate)
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.network("网络异常，请稍后再试")
-        }
-        if http.statusCode >= 400 {
-            if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
-                throw APIError.server(body.detail)
-            }
-            throw APIError.server("上传失败（\(http.statusCode)）")
-        }
-        return try decode(data)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "filename": filename, "size": size, "species": species, "note": note,
+        ])
+        if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        return try decode(try await send(req, attempts: 2))
     }
 
-    /// 兼容旧调用：多文件一次性提交
-    func upload(files: [(name: String, data: Data, mime: String)],
-                species: String = "",
-                note: String = "") async throws -> UploadResponse {
-        var all: [UploadResult] = []
-        for f in files {
-            let r = try await upload(file: f, species: species, note: note)
-            all.append(contentsOf: r.results)
-        }
-        return UploadResponse(results: all)
-    }
-}
-
-/// 上传进度：URLSession 的 didSendBodyData 是发送侧的字节数，
-/// 用来驱动进度条足够，不代表服务端已处理完。
-final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate {
-    private let handler: (Double) -> Void
-
-    init(_ handler: @escaping (Double) -> Void) {
-        self.handler = handler
+    /// 查会话进度：`status` 可能是 uploading / processing / completed，
+    /// `received` 就是「服务端已经有的分片」，续传只补差集。
+    func resumableStatus(uploadId: String) async throws -> ResumableState {
+        var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)"))
+        req.httpMethod = "GET"
+        return try decode(try await send(req, attempts: 3))
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    didSendBodyData bytesSent: Int64,
-                    totalBytesSent: Int64,
-                    totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        handler(min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+    /// PUT 单个分片。服务端按序号覆盖写，天然幂等，断网重发也不会重叠。
+    func resumableChunk(uploadId: String, index: Int, data: Data) async throws -> ResumableAck {
+        var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)/chunk/\(index)"))
+        req.httpMethod = "PUT"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        req.timeoutInterval = 120
+        return try decode(try await send(req, attempts: 3, retryable: true))
+    }
+
+    /// 合并分片并入库：服务端要把分片拼回文件、抽 EXIF/GPS、生成缩略图与转码，
+    /// 大视频会比较久，超时给到 180 秒。
+    func resumableComplete(uploadId: String) async throws -> ResumableDone {
+        var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)/complete"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 180
+        return try decode(try await send(req, attempts: 2))
     }
 }

@@ -16,6 +16,7 @@ struct FishspotApp: App {
 
 struct RootView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -32,6 +33,18 @@ struct RootView: View {
                 ForcePwdView()
             } else {
                 MainView()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            // 断点续传的命门：进后台先把手上的分片传完就停，
+            // 回前台立刻重新排队，所以「划掉 App 再进来」也能接着传。
+            switch phase {
+            case .active:
+                UploadManager.shared.resumeFromBackground()
+            case .background:
+                UploadManager.shared.pauseForBackground()
+            default:
+                break
             }
         }
     }

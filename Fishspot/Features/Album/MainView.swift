@@ -44,9 +44,11 @@ struct MainView: View {
     }
 }
 
+@MainActor
 struct TopBar: View {
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
+    @ObservedObject private var uploads = UploadManager.shared
 
     var body: some View {
         HStack(spacing: 8) {
@@ -77,6 +79,18 @@ struct TopBar: View {
                     .frame(width: 30, height: 30)
                     .background(Theme.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if let badge = uploads.badgeText {
+                            Text(badge)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 14, minHeight: 14)
+                                .background(Theme.danger)
+                                .clipShape(Capsule())
+                                .offset(x: 6, y: -6)
+                        }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("上传鱼获")
