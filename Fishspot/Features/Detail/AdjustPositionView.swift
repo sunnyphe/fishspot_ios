@@ -129,13 +129,14 @@ struct AdjustPositionView: View {
         saving = true
         defer { saving = false }
         do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: [
+            let r: MoveMediaResponse = try await APIClient.shared.patch("/api/media/\(media.id)", json: [
                 "lat": pin.latitude,
                 "lng": pin.longitude,
             ])
             await app.loadSpots()
+            // 拆分后原钓点可能已经不含这条素材，refresh 失败也无所谓
             await app.refreshSpot(spot.id)
-            app.showToast("位置已保存")
+            app.showToast(r.split == true ? "超出范围，已拆分到新钓点" : "位置已保存")
             dismiss()
         } catch {
             app.showToast(error.localizedDescription)

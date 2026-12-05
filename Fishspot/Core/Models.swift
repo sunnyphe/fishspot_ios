@@ -200,6 +200,15 @@ enum SpotSort: String, CaseIterable, Identifiable {
     }
 }
 
+/// 微调素材坐标的返回：超出阈值时服务端会把这条素材拆到新钓点
+struct MoveMediaResponse: Codable {
+    let ok: Bool?
+    let split: Bool?
+    let distance: Double?
+    let spotLat: Double?
+    let spotLng: Double?
+}
+
 /// 删除单条素材的返回：钓点可能因为删空而被一并回收
 struct DeleteMediaResponse: Codable {
     let ok: Bool?
