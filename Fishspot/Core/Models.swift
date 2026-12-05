@@ -1,0 +1,122 @@
+import Foundation
+
+// 服务端返回的是 snake_case / camelCase 混合，这里直接用 JSON 里的原始键名，
+// 不做 keyDecodingStrategy 转换，避免两套命名来回映射出错。
+
+struct Account: Codable, Identifiable, Equatable {
+    let id: Int
+    let name: String
+    let phone: String
+    let role: String
+    let mustChangePwd: Int?
+    let mediaToken: String?
+
+    var isAdmin: Bool { role == "超级管理员" || role == "运营管理员" }
+}
+
+struct LoginResponse: Codable {
+    let token: String
+    let account: Account
+    let autoName: Bool?
+}
+
+struct MediaItem: Codable, Identifiable, Equatable {
+    let id: Int
+    let spot_id: Int?
+    let kind: String
+    let title: String?
+    let shot_at: String?
+    let lat: Double?
+    let lng: Double?
+    let species: String?
+    let note: String?
+    let duration: String?
+    let star: Int?
+    let storage_key: String?
+    let thumb_key: String?
+    let poster_key: String?
+    let view_key: String?
+    let play_key: String?
+
+    var isVideo: Bool { kind == "video" }
+    var starOn: Bool { (star ?? 0) == 1 }
+
+    /// 缩略图/封面（对应前端 mediaUrl）
+    var thumbPath: String? { thumb_key ?? poster_key ?? storage_key }
+    /// 浏览用地址：图片优先 EXIF 纠正版，视频优先转码版
+    var viewPath: String? {
+        if isVideo { return play_key ?? storage_key }
+        return view_key ?? thumb_key ?? storage_key
+    }
+}
+
+struct Spot: Codable, Identifiable, Equatable {
+    let id: Int
+    let name: String
+    let lat: Double?
+    let lng: Double?
+    let place: String?
+    let note: String?
+    let star: Int?
+    let itemCount: Int?
+    let photoCount: Int?
+    let videoCount: Int?
+    let species: [String]?
+    let hasVideo: Bool?
+    let starredMedia: Int?
+    let latest: String?
+    let coverUrl: String?
+    let media: [MediaItem]?
+
+    var starOn: Bool { (star ?? 0) == 1 }
+    var items: [MediaItem] { media ?? [] }
+    var count: Int { itemCount ?? (media?.count ?? 0) }
+    var speciesList: [String] { species ?? [] }
+    var hasVideoFlag: Bool { hasVideo ?? false }
+    var coordinate: (Double, Double)? {
+        guard let la = lat, let ln = lng, la != 0, ln != 0 else { return nil }
+        return (la, ln)
+    }
+}
+
+struct SpeciesFacet: Codable, Identifiable, Equatable {
+    let name: String
+    let count: Int
+    var id: String { name }
+}
+
+struct FacetsWrap: Codable {
+    let species: [SpeciesFacet]
+}
+
+struct SpotsResponse: Codable {
+    let spots: [Spot]
+    let count: Int
+    let facets: FacetsWrap?
+}
+
+struct CaptchaChallenge: Codable {
+    let id: String
+    let img: String
+    let ttl: Int
+    let tol: Double
+}
+
+struct CaptchaResult: Codable {
+    let ok: Bool
+    let pass: String?
+    let expired: Bool?
+}
+
+struct UploadResult: Codable {
+    let file: String?
+    let ok: Bool?
+    let error: String?
+    let duplicate: Bool?
+    let spotName: String?
+    let spotId: Int?
+}
+
+struct UploadResponse: Codable {
+    let results: [UploadResult]
+}

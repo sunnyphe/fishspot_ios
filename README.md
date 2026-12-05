@@ -1,0 +1,94 @@
+# 小包钓点 iOS
+
+「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
+数据直接走线上接口 `https://fishspot.pheapp.com`。
+
+- 版本：**v1.0.0**（`MARKETING_VERSION = 1.0.0`）
+- 最低系统：iOS 16.0
+- 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
+- 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
+  （`CODE_SIGNING_ALLOWED=NO`），产出未签名 IPA
+
+## 目录
+
+```
+Fishspot/
+├─ App/            入口与根视图
+├─ Core/           主题 token、模型、网络、登录态、图片缓存
+├─ Features/
+│  ├─ Login/       登录页 + 滑块人机验证
+│  ├─ Album/       顶栏、相册（网格/列表、搜索、筛选）
+│  ├─ Detail/      相册详情（大图/视频、星标、改名、删除）
+│  ├─ Map/         地图全览（MapKit）
+│  ├─ Upload/      选择照片/视频上传
+│  └─ Profile/     账号、用户协议、隐私政策
+└─ Resources/      AppIcon、品牌图、协议 HTML
+project.yml        XcodeGen 工程描述（生成 Fishspot.xcodeproj）
+.github/workflows/ios-unsigned.yml
+```
+
+## 构建
+
+CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
+
+1. `xcodegen generate` 生成工程；
+2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
+   `CODE_SIGN_IDENTITY=""`；
+3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.0.0-unsigned.ipa`；
+5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
+
+本地构建（需要 macOS + Xcode 15 以上）：
+
+```bash
+brew install xcodegen
+xcodegen generate
+xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
+  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+  -archivePath build/Fishspot.xcarchive archive \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+```
+
+## 安装未签名 IPA
+
+未签名包不能直接装到非越狱设备，需要自签工具注入自己的证书：
+
+- **AltStore / SideStore**：把 IPA 拖进 AltStore，用 Apple ID 自签（免费账号 7 天有效）；
+- **Sideloadly**：Windows/macOS 均可，连数据线自签安装；
+- **Xcode**：打开本仓库工程，把 Signing Team 换成自己的，直接 Run 到真机。
+
+下载地址：Actions 里最新一次 `Build unsigned IPA` 的 artifact，或
+[Releases](https://github.com/sunnyphe/fishspot_ios/releases) 中对应版本的 IPA。
+
+## 与网页版的功能对照
+
+| 模块 | 网页（手机版） | iOS |
+| --- | --- | --- |
+| 登录 | 手机号 + 密码 + 滑块 | 一致（滑块容差由服务端下发） |
+| 短信登录 / 注册 / 找回密码 | 支持 | 暂未实现，请用网页完成注册与改密 |
+| 相册 | 网格/列表、搜索、鱼种筛选、星标 | 一致 |
+| 相册卡片「地图」按钮 | 手机端已移除，桌面端保留 | 不显示（与手机端一致） |
+| 详情 | 封面展开/收起动画、左右切换、星标、改名、删除 | 有一致动效与操作 |
+| 地图 | 天地图 + 高德唤起导航 | MapKit + 点击标记查看，跳转导航未做 |
+| 上传 | 多选、EXIF 定位、进度、查重 | 多选上传，显示结果；无逐条进度条 |
+| 后台管理 | 完整 | 未实现（管理操作请在网页端） |
+| 协议 | 弹层 | 原生 sheet，正文与网页同源打包 |
+
+## 接口依赖
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/auth/challenge`、`POST /api/auth/captcha/check` | 滑块 |
+| `POST /api/auth/login` | 登录（返回 token、mediaToken） |
+| `GET /api/me` | 启动时恢复登录态 |
+| `GET /api/spots`、`GET /api/spots/{id}` | 相册与详情 |
+| `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、删除相册 |
+| `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材星标、删除 |
+| `POST /api/upload` | multipart 上传 |
+| `GET /uploads/{key}?t=<mediaToken>` | 图片/视频（必须带签名） |
+
+## 版本记录
+
+| 版本 | 日期 | 说明 |
+| --- | --- | --- |
+| v1.0.0 | 2026-12-05 | 首个版本：登录、相册、详情、地图、上传、协议 |

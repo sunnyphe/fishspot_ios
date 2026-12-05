@@ -1,0 +1,329 @@
+import SwiftUI
+
+struct AlbumView: View {
+    let namespace: Namespace.ID
+    @EnvironmentObject var app: AppState
+
+    private let cols = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+    ]
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                tools
+                filterBar
+
+                if app.loading && app.spots.isEmpty {
+                    ProgressView()
+                        .tint(Theme.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                } else if app.filteredSpots.isEmpty {
+                    emptyView
+                } else if app.listMode {
+                    LazyVStack(spacing: 9) {
+                        ForEach(app.filteredSpots) { spot in
+                            SpotCard(spot: spot, listMode: true, namespace: namespace)
+                                .onTapGesture { open(spot) }
+                        }
+                    }
+                } else {
+                    LazyVGrid(columns: cols, spacing: 12) {
+                        ForEach(app.filteredSpots) { spot in
+                            SpotCard(spot: spot, listMode: false, namespace: namespace)
+                                .onTapGesture { open(spot) }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
+        }
+        .refreshable { await app.loadSpots() }
+    }
+
+    // MARK: - 工具行
+
+    private var tools: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.ink2.opacity(0.7))
+                TextField("搜索钓点、鱼种、备注", text: $app.query)
+                    .font(.system(size: 13.5))
+                    .submitLabel(.search)
+                if !app.query.isEmpty {
+                    Button {
+                        app.query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.ink2.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Theme.line, lineWidth: 1)
+            )
+
+            HStack(spacing: 2) {
+                viewToggle(list: false, icon: "square.grid.2x2")
+                viewToggle(list: true, icon: "list.bullet")
+            }
+            .padding(2)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Theme.line, lineWidth: 1)
+            )
+        }
+    }
+
+    private func viewToggle(list: Bool, icon: String) -> some View {
+        let active = app.listMode == list
+        return Button {
+            app.listMode = list
+            UserDefaults.standard.set(list, forKey: "fs_albumList")
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(active ? .white : Theme.ink2)
+                .frame(width: 32, height: 34)
+                .background(active ? Theme.primary : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 筛选
+
+    private var filterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(app.filters, id: \.self) { name in
+                    let active = app.filter == name
+                    let count = facetCount(name)
+                    Button {
+                        app.filter = name
+                    } label: {
+                        HStack(spacing: 4) {
+                            if name == "星标" {
+                                Image(systemName: active ? "star.fill" : "star")
+                                    .font(.system(size: 10))
+                            }
+                            Text(count > 0 && name != "全部" && name != "星标" ? "\(name) \(count)" : name)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                        }
+                        .foregroundColor(active ? .white : Theme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(active ? Theme.primary : Color.white)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(active ? Color.clear : Theme.line, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func facetCount(_ name: String) -> Int {
+        guard let f = app.facets.first(where: { $0.name == name }) else { return 0 }
+        return f.count
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "fish")
+                .font(.system(size: 34))
+                .foregroundColor(Theme.ink2.opacity(0.35))
+            Text(app.query.isEmpty ? "还没有钓点，点右上角上传添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
+                .font(.system(size: 13))
+                .foregroundColor(Theme.ink2)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 70)
+        .padding(.horizontal, 30)
+    }
+
+    private func open(_ spot: Spot) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            app.openedSpot = spot
+        }
+    }
+}
+
+struct SpotCard: View {
+    let spot: Spot
+    let listMode: Bool
+    let namespace: Namespace.ID
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        if listMode { listBody } else { gridBody }
+    }
+
+    private var gridBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            cover
+                .frame(height: 118)
+                .clipped()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(spot.name)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !spot.speciesList.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(spot.speciesList.prefix(3), id: \.self) { sp in
+                            Text(sp)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(Theme.primaryDark)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Theme.chipBg)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.top, 9)
+            .padding(.bottom, 12)
+        }
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Theme.ink.opacity(0.09), radius: 9, x: 0, y: 4)
+    }
+
+    private var listBody: some View {
+        HStack(spacing: 0) {
+            cover
+                .frame(width: 92, height: 84)
+                .clipped()
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(spot.name)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    ForEach(spot.speciesList.prefix(2), id: \.self) { sp in
+                        Text(sp)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(Theme.primaryDark)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.chipBg)
+                            .clipShape(Capsule())
+                    }
+                }
+                Text(spot.latest ?? "")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.ink2)
+            }
+            .padding(.horizontal, 12)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await app.toggleStar(spot) }
+                } label: {
+                    Image(systemName: spot.starOn ? "star.fill" : "star")
+                        .font(.system(size: 14))
+                        .foregroundColor(spot.starOn ? Theme.accent : Theme.ink2.opacity(0.5))
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 3) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 9.5))
+                    Text("\(spot.count)")
+                        .font(.system(size: 10.5))
+                }
+                .foregroundColor(Theme.ink2)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color(hex: 0xF7EFE6))
+                .clipShape(Capsule())
+            }
+            .padding(.trailing, 11)
+        }
+        .frame(height: 84)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: Theme.ink.opacity(0.07), radius: 7, x: 0, y: 3)
+    }
+
+    private var cover: some View {
+        ZStack(alignment: .topLeading) {
+            RemoteImage(url: APIClient.shared.mediaURL(spot.coverUrl))
+                .matchedGeometryEffect(id: "cover-\(spot.id)", in: namespace)
+
+            LinearGradient(
+                colors: [Color.black.opacity(0.18), Color.clear, Color.black.opacity(0.22)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            Button {
+                Task { await app.toggleStar(spot) }
+            } label: {
+                Image(systemName: spot.starOn ? "star.fill" : "star")
+                    .font(.system(size: 12))
+                    .foregroundColor(spot.starOn ? Theme.accent : .white)
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.88))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(7)
+
+            VStack {
+                Spacer()
+                HStack {
+                    if spot.hasVideoFlag {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundColor(.white.opacity(0.92))
+                    }
+                    Spacer()
+                    HStack(spacing: 3) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 9.5))
+                        Text("\(spot.count)")
+                            .font(.system(size: 10.5))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.32))
+                    .clipShape(Capsule())
+                }
+                .padding(7)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.chipBg)
+    }
+}

@@ -1,0 +1,58 @@
+name: Fishspot
+options:
+  bundleIdPrefix: com.pheapp
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  Fishspot:
+    type: application
+    platform: iOS
+    sources:
+      - path: Fishspot
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pheapp.fishspot
+        PRODUCT_NAME: Fishspot
+        INFOPLIST_FILE: Fishspot/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+    info:
+      path: Fishspot/Info.plist
+      properties:
+        CFBundleDisplayName: 小包钓点
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIUserInterfaceStyle: Light
+        NSPhotoLibraryUsageDescription: 选择照片或视频，上传到你的钓点相册。
+        NSLocationWhenInUseUsageDescription: 在地图上标出你的位置，方便查看附近钓点。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+        ITSAppUsesNonExemptEncryption: false
+schemes:
+  Fishspot:
+    build:
+      targets:
+        Fishspot: all
+    run:
+      config: Debug
+    archive:
+      config: Release
