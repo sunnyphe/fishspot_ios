@@ -28,14 +28,21 @@ final class APIClient {
 
     private init() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 30
+        // 真机首次冷启动时网络栈往往还没就绪：宁可快速失败再重试，
+        // 也不要用 waitsForConnectivity 把首屏挂住（旧版本就是这样卡在「正在加载验证」）。
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 600
-        cfg.waitsForConnectivity = true
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.allowsExpensiveNetworkAccess = true
+        cfg.allowsConstrainedNetworkAccess = true
         session = URLSession(configuration: cfg)
     }
 
     func url(_ path: String) -> URL {
-        URL(string: path, relativeTo: base) ?? base
+        if path.hasPrefix("http") { return URL(string: path) ?? base }
+        let p = path.hasPrefix("/") ? path : "/" + path
+        return URL(string: base.absoluteString + p) ?? base
     }
 
     /// /uploads/* 需要签名（t=mediaToken），否则 403
@@ -50,28 +57,54 @@ final class APIClient {
 
     // MARK: - 基础请求
 
-    func send(_ request: URLRequest) async throws -> Data {
+    /// - Parameter attempts: 仅 GET 会重试；POST/PATCH/DELETE 保持一次，
+    ///   避免上传、星标这类非幂等请求被重复提交。
+    func send(_ request: URLRequest, attempts: Int = 1) async throws -> Data {
         var req = request
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         if let t = token {
             req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            throw APIError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.network("网络异常，请稍后再试")
-        }
-        if http.statusCode >= 400 {
-            if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
-                throw APIError.server(body.detail)
+
+        let canRetry = ((req.httpMethod ?? "GET") == "GET")
+        let total = max(1, canRetry ? attempts : 1)
+        var lastError: Error = APIError.network("网络异常，请稍后再试")
+
+        for i in 0..<total {
+            if i > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(600_000_000 * i))
             }
-            throw APIError.server("请求失败（\(http.statusCode)）")
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError.network("网络异常，请稍后再试")
+                }
+                if http.statusCode >= 500 {
+                    lastError = APIError.server("服务暂时不可用（\(http.statusCode)）")
+                    if i < total - 1 { continue }
+                    throw lastError
+                }
+                if http.statusCode >= 400 {
+                    if let body = try? JSONDecoder().decode(ErrorBody.self, from: data) {
+                        throw APIError.server(body.detail)
+                    }
+                    throw APIError.server("请求失败（\(http.statusCode)）")
+                }
+                return data
+            } catch let e as URLError {
+                if e.code == .cancelled { throw CancellationError() }
+                lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
+                if i == total - 1 { throw lastError }
+            } catch let e as APIError {
+                throw e
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw APIError.network(error.localizedDescription)
+            }
         }
-        return data
+        throw lastError
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -88,7 +121,7 @@ final class APIClient {
         guard let u = comps?.url else { throw APIError.network("地址错误") }
         var req = URLRequest(url: u)
         req.httpMethod = "GET"
-        return try decode(try await send(req))
+        return try decode(try await send(req, attempts: 3))
     }
 
     @discardableResult
@@ -120,6 +153,26 @@ final class APIClient {
         var req = URLRequest(url: url(path))
         req.httpMethod = "DELETE"
         return try decode(try await send(req))
+    }
+
+    // MARK: - 人机验证
+
+    /// 取滑块挑战图。字段类型变化（ttl/tol 由整数变小数等）不该让整块验证失败，
+    /// 所以先按模型解，失败再退回 JSONSerialization 只取必需的 id / img。
+    func captchaChallenge() async throws -> CaptchaChallenge {
+        var req = URLRequest(url: url("/api/auth/challenge"))
+        req.httpMethod = "GET"
+        let data = try await send(req, attempts: 3)
+        if let c = try? JSONDecoder().decode(CaptchaChallenge.self, from: data) { return c }
+        let json = try? JSONSerialization.jsonObject(with: data)
+        guard let obj = json as? [String: Any],
+              let id = obj["id"] as? String,
+              let img = obj["img"] as? String else {
+            throw APIError.decoding("验证接口返回格式异常")
+        }
+        let ttl = (obj["ttl"] as? NSNumber)?.intValue ?? 180
+        let tol = (obj["tol"] as? NSNumber)?.doubleValue ?? 28
+        return CaptchaChallenge(id: id, img: img, ttl: ttl, tol: tol)
     }
 
     // MARK: - 上传（multipart）

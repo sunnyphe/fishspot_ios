@@ -100,6 +100,37 @@ struct CaptchaChallenge: Codable {
     let img: String
     let ttl: Int
     let tol: Double
+
+    init(id: String, img: String, ttl: Int = 180, tol: Double = 28) {
+        self.id = id
+        self.img = img
+        self.ttl = ttl
+        self.tol = tol
+    }
+
+    private enum K: String, CodingKey { case id, img, ttl, tol }
+
+    /// 容错解码：必填的只有 id 与 img，ttl/tol 缺失或类型变化都退回默认值。
+    /// 老版本用默认合成解码，服务端字段类型一变整条验证就报「加载失败」。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        id = try c.decode(String.self, forKey: .id)
+        img = try c.decode(String.self, forKey: .img)
+        if let t = try? c.decode(Int.self, forKey: .ttl) {
+            ttl = t
+        } else if let d = try? c.decode(Double.self, forKey: .ttl) {
+            ttl = Int(d)
+        } else {
+            ttl = 180
+        }
+        if let d = try? c.decode(Double.self, forKey: .tol) {
+            tol = d
+        } else if let i = try? c.decode(Int.self, forKey: .tol) {
+            tol = Double(i)
+        } else {
+            tol = 28
+        }
+    }
 }
 
 struct CaptchaResult: Codable {
