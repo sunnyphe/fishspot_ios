@@ -5,12 +5,9 @@ struct SpotsMapView: View {
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
 
-    @State private var region = MKCoordinateRegion(
-        center: CLLocationCoordinate2D(latitude: 30.2741, longitude: 120.1551),
-        span: MKCoordinateSpan(latitudeDelta: 0.9, longitudeDelta: 0.9)
-    )
     @State private var selected: Spot?
-    @State private var didCenter = false
+    /// 底图类型（标准 / 卫星混合），选择记在本地，下次进来保持
+    @State private var satellite = UserDefaults.standard.bool(forKey: "fs_mapSatellite")
 
     private var pinned: [Spot] {
         app.filteredSpots.filter { $0.coordinate != nil }
@@ -18,65 +15,82 @@ struct SpotsMapView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Map(coordinateRegion: $region, annotationItems: pinned) { spot in
-                MapAnnotation(coordinate: coordinate(of: spot)) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.18)) { selected = spot }
-                    } label: {
-                        marker(active: selected?.id == spot.id)
-                    }
-                    .buttonStyle(.plain)
-                }
+            SpotMapSurface(
+                spots: pinned,
+                selectedID: selected?.id,
+                mapType: satellite ? .hybrid : .standard
+            ) { id in
+                guard let spot = pinned.first(where: { $0.id == id }) else { return }
+                withAnimation(.easeOut(duration: 0.18)) { selected = spot }
             }
             .ignoresSafeArea(edges: .bottom)
 
-            if app.openedSpot == nil {
-                VStack(spacing: 0) {
-                    if let spot = selected {
-                        card(spot)
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    layerSwitch
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+
+                Spacer(minLength: 0)
+
+                if app.openedSpot == nil {
+                    VStack(spacing: 0) {
+                        if let spot = selected {
+                            card(spot)
+                        }
+                        Text("\(pinned.count) 个钓点")
+                            .font(.system(size: 11))
+                            .foregroundColor(Theme.ink2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.9))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 10)
                     }
-                    Text("\(pinned.count) 个钓点")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.ink2)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.9))
-                        .clipShape(Capsule())
-                        .padding(.bottom, 10)
                 }
             }
         }
-        .onAppear {
-            guard !didCenter, let first = pinned.first, let c = first.coordinate else { return }
-            didCenter = true
-            region = MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: c.0, longitude: c.1),
-                span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
-            )
-        }
     }
 
-    private func coordinate(of spot: Spot) -> CLLocationCoordinate2D {
-        let c = spot.coordinate ?? (30.2741, 120.1551)
-        return CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
+    // MARK: - 图层切换
+
+    private var layerSwitch: some View {
+        HStack(spacing: 2) {
+            layerButton("标准", on: !satellite) { setSatellite(false) }
+            layerButton("卫星", on: satellite) { setSatellite(true) }
+        }
+        .padding(3)
+        .background(.ultraThinMaterial)
+        .clipShape(Capsule())
+        .shadow(color: Theme.ink.opacity(0.12), radius: 6, x: 0, y: 2)
     }
 
-    private func marker(active: Bool) -> some View {
-        ZStack {
-            Circle()
-                .fill(active ? Theme.primaryDark : Theme.primary)
-                .frame(width: active ? 38 : 32, height: active ? 38 : 32)
-                .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                .shadow(color: Theme.ink.opacity(0.25), radius: 4, x: 0, y: 2)
-            Image(systemName: "fish.fill")
-                .font(.system(size: active ? 16 : 13, weight: .semibold))
-                .foregroundColor(.white)
+    private func layerButton(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: on ? .semibold : .regular))
+                .foregroundColor(on ? .white : Theme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(on ? Theme.primary : Color.clear)
+                .clipShape(Capsule())
         }
+        .buttonStyle(.plain)
     }
+
+    private func setSatellite(_ on: Bool) {
+        guard satellite != on else { return }
+        satellite = on
+        UserDefaults.standard.set(on, forKey: "fs_mapSatellite")
+    }
+
+    // MARK: - 选中卡片
 
     private func card(_ spot: Spot) -> some View {
         HStack(spacing: 10) {
-            RemoteImage(url: APIClient.shared.mediaURL(spot.coverUrl))
+            RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
                 .frame(width: 64, height: 64)
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))

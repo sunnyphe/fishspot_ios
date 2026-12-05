@@ -277,7 +277,7 @@ struct SpotCard: View {
 
     private var cover: some View {
         ZStack(alignment: .topLeading) {
-            RemoteImage(url: APIClient.shared.mediaURL(spot.coverUrl))
+            RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
                 .matchedGeometryEffect(id: "cover-\(spot.id)", in: namespace)
 
             LinearGradient(

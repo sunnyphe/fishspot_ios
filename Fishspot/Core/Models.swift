@@ -48,12 +48,22 @@ struct MediaItem: Codable, Identifiable, Equatable {
     var isVideo: Bool { kind == "video" }
     var starOn: Bool { (star ?? 0) == 1 }
 
+    /// 服务端会把「没有的版本」返回成**空字符串**而不是 null
+    /// （例如视频的 `thumb_key` 是 ""、图片的 `view_key` 偶尔是 ""）。
+    /// 直接用 `a ?? b` 会拿到 "" 而不落到 b，导致详情页素材地址为空 → 加载失败。
+    private func pick(_ keys: String?...) -> String? {
+        for k in keys {
+            if let k = k, !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return k }
+        }
+        return nil
+    }
+
     /// 缩略图/封面（对应前端 mediaUrl）
-    var thumbPath: String? { thumb_key ?? poster_key ?? storage_key }
+    var thumbPath: String? { pick(thumb_key, poster_key, storage_key) }
     /// 浏览用地址：图片优先 EXIF 纠正版，视频优先转码版
     var viewPath: String? {
-        if isVideo { return play_key ?? storage_key }
-        return view_key ?? thumb_key ?? storage_key
+        if isVideo { return pick(play_key, storage_key) }
+        return pick(view_key, thumb_key, storage_key)
     }
 }
 

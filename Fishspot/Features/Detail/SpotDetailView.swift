@@ -57,7 +57,14 @@ struct SpotDetailView: View {
             Button("取消", role: .cancel) {}
         }
         .task {
+            // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
+            // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
+            await APIClient.shared.ensureFreshMediaToken()
             await app.refreshSpot(spot.id)
+            if index >= medias.count { index = 0 }
+        }
+        .onChange(of: medias.count) { n in
+            if index >= n { index = max(0, n - 1) }
         }
     }
 
@@ -135,19 +142,21 @@ struct SpotDetailView: View {
             Color.black
 
             if media.isVideo {
-                if let url = APIClient.shared.mediaURL(media.viewPath) {
-                    VideoPlayer(player: AVPlayer(url: url))
-                        .aspectRatio(16 / 9, contentMode: .fit)
+                VideoSurface(path: media.viewPath, poster: media.thumbPath)
+            } else if let path = media.viewPath {
+                if isFirst {
+                    // 几何动画的源只由相册卡片声明（AlbumView 里那份）。
+                    // 详情页这一份必须 isSource: false，否则同一 id 出现两个 source，
+                    // SwiftUI 行为未定义，实测表现为详情页图片不渲染。
+                    RemoteImage(path: path, contentMode: .fit)
+                        .matchedGeometryEffect(
+                            id: "cover-\(spot.id)",
+                            in: namespace,
+                            isSource: false
+                        )
                 } else {
-                    missing
+                    RemoteImage(path: path, contentMode: .fit)
                 }
-            } else if let url = APIClient.shared.mediaURL(media.viewPath) {
-                RemoteImage(url: url, contentMode: .fit)
-                    .matchedGeometryEffect(
-                        id: "cover-\(spot.id)",
-                        in: namespace,
-                        isSource: isFirst
-                    )
             } else {
                 missing
             }
@@ -176,7 +185,7 @@ struct SpotDetailView: View {
                             Button {
                                 index = pair.offset
                             } label: {
-                                RemoteImage(url: APIClient.shared.mediaURL(pair.element.thumbPath))
+                                RemoteImage(path: pair.element.thumbPath)
                                     .frame(width: 52, height: 52)
                                     .clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

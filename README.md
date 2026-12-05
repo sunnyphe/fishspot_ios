@@ -3,7 +3,7 @@
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
 数据直接走线上接口 `https://fishspot.pheapp.com`。
 
-- 版本：**v1.1.0**（`MARKETING_VERSION = 1.1.0`）
+- 版本：**v1.1.1**（`MARKETING_VERSION = 1.1.1`）
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -35,7 +35,7 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
 2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.1.0-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.1.1-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -91,6 +91,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.1.1 | 2026-12-05 | 修复详情页图片/视频全部打不开：素材 key 是裸文件名，旧代码漏了 `/uploads/` 前缀与 `t=` 签名（封面自带前缀所以只有详情页挂）；空字符串 key 不再穿透；mediaToken 过期自动续签；视频加封面占位与失败重试；地图支持标准/卫星切换 |
 | v1.1.0 | 2026-12-05 | 滑块改为固定手势层 + 绝对坐标（修跟随抖动/滞后）；登录页补齐验证码登录、注册、找回密码；登录按钮点击总有反馈；新增首次登录强制改密 |
 | v1.0.2 | 2026-12-05 | 登录失败后滑块自动回到起点并换图（服务端票据一次性，旧版会停在「已通过」的假状态） |
 | v1.0.1 | 2026-12-05 | 修复真机滑块「加载失败」：失败可点击重试、自动重试、错误原因可见；轨道与图片铺满方式对齐网页（缺口不再错位） |

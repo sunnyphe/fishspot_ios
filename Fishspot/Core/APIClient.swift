@@ -25,6 +25,9 @@ final class APIClient {
     var mediaToken: String?
 
     private let session: URLSession
+    /// 媒体（图片/视频）单独一条会话：走协议缓存，不用 no-cache，
+    /// 文件名是内容哈希，可以放心长缓存。
+    private let mediaSession: URLSession
 
     private init() {
         let cfg = URLSessionConfiguration.default
@@ -37,6 +40,16 @@ final class APIClient {
         cfg.allowsExpensiveNetworkAccess = true
         cfg.allowsConstrainedNetworkAccess = true
         session = URLSession(configuration: cfg)
+
+        let mcfg = URLSessionConfiguration.default
+        mcfg.waitsForConnectivity = false
+        mcfg.timeoutIntervalForRequest = 30
+        mcfg.timeoutIntervalForResource = 600
+        mcfg.requestCachePolicy = .useProtocolCachePolicy
+        mcfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024,
+                                 diskCapacity: 256 * 1024 * 1024,
+                                 directory: nil)
+        mediaSession = URLSession(configuration: mcfg)
     }
 
     func url(_ path: String) -> URL {
@@ -45,14 +58,97 @@ final class APIClient {
         return URL(string: base.absoluteString + p) ?? base
     }
 
-    /// /uploads/* 需要签名（t=mediaToken），否则 403
+    /// 把服务端返回的素材 key 规范成 `/uploads/<文件名>`。
+    /// 注意：`/api/spots` 里的 `storage_key` / `thumb_key` / `play_key` 是**裸文件名**
+    /// （如 `a2c41cef961f77c6_v.jpg`），不带 `/uploads/` 前缀；
+    /// 而 `coverUrl` 是带前缀的完整路径。老版本只给带前缀的加签名，
+    /// 结果详情页把裸文件名拼成 `https://…/a2c41cef961f77c6_v.jpg` → 404，
+    /// 这就是「相册封面正常、点进去图片视频全挂」的原因。
+    private func uploadsPath(_ raw: String) -> String? {
+        let p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return nil }
+        if p.hasPrefix("http") { return p }
+        if p.hasPrefix("/uploads/") { return p }
+        if p.hasPrefix("/") { return p }
+        return "/uploads/" + p
+    }
+
+    /// 带签名（t=mediaToken）的素材地址，否则服务端 403
     func mediaURL(_ path: String?) -> URL? {
-        guard var p = path, !p.isEmpty else { return nil }
+        guard let raw = path, var p = uploadsPath(raw) else { return nil }
         if p.hasPrefix("http") { return URL(string: p) }
-        if let t = mediaToken, p.hasPrefix("/uploads/") {
+        if p.hasPrefix("/uploads/"), let t = mediaToken {
             p += (p.contains("?") ? "&" : "?") + "t=" + t
         }
         return url(p)
+    }
+
+    /// mediaToken 的过期时间（签名格式 `<exp>.<hmac>`），解析失败返回 nil
+    var mediaTokenExpiry: Date? {
+        guard let t = mediaToken, let head = t.split(separator: ".").first,
+              let exp = TimeInterval(head) else { return nil }
+        return Date(timeIntervalSince1970: exp)
+    }
+
+    /// 距过期不足 1 小时就静默续签：mediaToken 有效期 24 小时（服务端 MEDIA_TTL），
+    /// App 长期挂在后台再回来时旧签名已失效，表现为所有图片/视频 403。
+    @discardableResult
+    func ensureFreshMediaToken() async -> Bool {
+        if let exp = mediaTokenExpiry, exp.timeIntervalSinceNow > 3600 { return true }
+        return await refreshMediaToken()
+    }
+
+    /// 重新拉一次 /api/me 换取新的 mediaToken
+    @discardableResult
+    func refreshMediaToken() async -> Bool {
+        guard token != nil else { return false }
+        struct Me: Decodable { let mediaToken: String? }
+        do {
+            let me: Me = try await get("/api/me")
+            if let mt = me.mediaToken, !mt.isEmpty {
+                mediaToken = mt
+                return true
+            }
+        } catch {
+            // 网络问题就保持原样，下次再试
+        }
+        return false
+    }
+
+    /// 下载素材字节：403/401 视为签名过期，续签后重试一次
+    func mediaData(path: String, attempts: Int = 3) async throws -> Data {
+        var lastError: Error = APIError.network("素材加载失败")
+        for i in 0..<max(1, attempts) {
+            // 每轮重算：续签后签名变了，URL 也要跟着变
+            guard let url = mediaURL(path) else { throw APIError.server("素材地址无效") }
+            do {
+                let (data, response) = try await mediaSession.data(from: url)
+                guard let http = response as? HTTPURLResponse else { return data }
+                if http.statusCode == 200 {
+                    return data
+                }
+                if http.statusCode == 403 || http.statusCode == 401 {
+                    // 签名过期：续签后重试
+                    lastError = APIError.server("链接已过期，请重试")
+                    let refreshed = await refreshMediaToken()
+                    if !refreshed, i == max(1, attempts) - 1 {
+                        throw APIError.server("登录状态已失效，请重新登录")
+                    }
+                } else if http.statusCode == 404 {
+                    throw APIError.server("素材不存在（404）")
+                } else {
+                    lastError = APIError.server("素材加载失败（\(http.statusCode)）")
+                }
+            } catch let e as APIError {
+                throw e
+            } catch {
+                lastError = APIError.network("网络错误：\(error.localizedDescription)")
+                if i < attempts - 1 {
+                    try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (i + 1)))
+                }
+            }
+        }
+        throw lastError
     }
 
     // MARK: - 基础请求
