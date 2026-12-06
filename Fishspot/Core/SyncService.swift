@@ -65,6 +65,10 @@ private struct SyncSnapshot: Codable {
     var cursor: Int = 0
     var spots: [SyncSpot] = []
     var media: [SyncMedia] = []
+    /// 快照结构版本。字段有增删时递增：老快照缺新字段（例如 v1.6.1 之前的没有
+    /// `storageKey`，视频因此找不到可播地址），载入时把游标归零，下次联网整份重拉。
+    var schema: Int? = nil
+    static let currentSchema = 2
 }
 
 private struct SyncBootstrapResp: Codable {
@@ -644,6 +648,8 @@ final class SyncService {
         guard let acc = lastAccountId ?? accountId else { return }
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         let enc = JSONEncoder()
+        // 落盘的快照永远带当前结构版本，下次载入就知道要不要重拉
+        snapshot.schema = SyncSnapshot.currentSchema
         if let d = try? enc.encode(snapshot) { try? d.write(to: snapshotURL(acc), options: .atomic) }
         if let d = try? enc.encode(outbox) { try? d.write(to: outboxURL(acc), options: .atomic) }
     }
@@ -654,8 +660,15 @@ final class SyncService {
         if let d = try? Data(contentsOf: snapshotURL(accountId)),
            let s = try? dec.decode(SyncSnapshot.self, from: d) {
             snapshot = s
+            if (s.schema ?? 0) < SyncSnapshot.currentSchema {
+                // 旧结构的快照先照常显示（离线也有内容），但把游标归零：
+                // 下一次联网走 bootstrap 整份重拉，缺的字段就补齐了
+                snapshot.cursor = 0
+                snapshot.schema = SyncSnapshot.currentSchema
+            }
         } else {
             snapshot = SyncSnapshot()
+            snapshot.schema = SyncSnapshot.currentSchema
         }
         if let d = try? Data(contentsOf: outboxURL(accountId)),
            let o = try? dec.decode([OutboxOp].self, from: d) {

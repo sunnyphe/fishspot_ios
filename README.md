@@ -3,7 +3,7 @@
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
 数据直接走线上接口 `https://fishspot.pheapp.com`。
 
-- 版本：**v1.6.1**（`MARKETING_VERSION = 1.6.1`）
+- 版本：**v1.6.2**（`MARKETING_VERSION = 1.6.2`）
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -35,7 +35,7 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
 2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.6.1-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.6.2-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -159,6 +159,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.6.2 | 2026-12-07 | 快照结构版本（schema=2）：升级后旧快照缺 `storageKey`，载入时把游标归零、下次联网整份重拉，之前已经传完的视频立刻恢复可播；其余同 v1.6.1 |
 | v1.6.1 | 2026-12-07 | 五个修复：①刚传完的视频播不了——转码后的 `play_key` 由后台线程补写、不产生 oplog，客户端永远拿不到，现在转码完成即记一条变更，且视频在转码前退到原片直接播；②首图偏移/被裁——详情页首图那份 `matchedGeometryEffect` 会把相册卡片的尺寸粘过来，已去掉；③鱼种不再带标点——输入按「、，；/」等拆成独立名字，展示用空格分隔，老数据自动拆干净；④素材卡片不再显示上传状态（进度只在「上传」页看）；⑤「全部 / 星标 / 缩略图-列表」点了没反应甚至误开相册——头部与网格同处一个 ScrollView 时命中区错位，现拆成固定头部 + 独立滚动区 |
 | v1.6.0 | 2026-12-07 | 导入即出名 + 导入即可看：相册名直接取地名（区+街道），与 `/api/geo/reverse`（服务端同一套 `region_base_name`）一致，本地按 110 米网格缓存、断网退日期兜底并自动补改；详情页与相册封面改用本机原片/首帧，照片秒看、视频秒播，不再等上传完成；上传中素材在详情页显示进度并暂时收起改名/星标/删除 |
 | v1.5.0 | 2026-12-06 | 建钓点搬到 App 本地：导入照片/视频时读内嵌 GPS，按服务端同一套规则（`/api/sync/rules` 下发的 500 米半径 + 同样的 haversine + 同样的重名序号）就地建点或归并，离线也成立、导入即可见；上传时把 `spotUuid`/`mediaUuid` 一并交给服务端沿用，不再由服务端另建；相册卡片显示「待传 N」，空相册也有可编辑的空态 |
