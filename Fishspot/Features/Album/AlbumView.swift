@@ -10,39 +10,52 @@ struct AlbumView: View {
     ]
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
+        // 工具栏与筛选条固定在顶部，不再跟着相册列表滚：
+        // 早先它们和网格挤在同一个 ScrollView 里，滚动容器的命中区域与绘制位置对不上，
+        // 点「全部 / 星标 / 缩略图-列表」全落空——实际点到了下面的头两个相册卡片，
+        // 表现为「点筛选反而打开了相册」。拆成上下两块之后各自独立命中，问题消失。
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
                 tools
                 filterBar
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+            .background(Theme.bg)
+            .zIndex(1)
 
-                if app.loading && app.spots.isEmpty {
-                    ProgressView()
-                        .tint(Theme.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
-                } else if app.filteredSpots.isEmpty {
-                    emptyView
-                } else if app.listMode {
-                    LazyVStack(spacing: 9) {
-                        ForEach(app.filteredSpots, id: \.key) { spot in
-                            SpotCard(spot: spot, listMode: true, namespace: namespace)
-                                .onTapGesture { open(spot) }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if app.loading && app.spots.isEmpty {
+                        ProgressView()
+                            .tint(Theme.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                    } else if app.filteredSpots.isEmpty {
+                        emptyView
+                    } else if app.listMode {
+                        LazyVStack(spacing: 9) {
+                            ForEach(app.filteredSpots, id: \.key) { spot in
+                                SpotCard(spot: spot, listMode: true, namespace: namespace)
+                                    .onTapGesture { open(spot) }
+                            }
                         }
-                    }
-                } else {
-                    LazyVGrid(columns: cols, spacing: 12) {
-                        ForEach(app.filteredSpots, id: \.key) { spot in
-                            SpotCard(spot: spot, listMode: false, namespace: namespace)
-                                .onTapGesture { open(spot) }
+                    } else {
+                        LazyVGrid(columns: cols, spacing: 12) {
+                            ForEach(app.filteredSpots, id: \.key) { spot in
+                                SpotCard(spot: spot, listMode: false, namespace: namespace)
+                                    .onTapGesture { open(spot) }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 2)
+                .padding(.bottom, 28)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .refreshable { await app.loadSpots() }
         }
-        .refreshable { await app.loadSpots() }
     }
 
     // MARK: - 工具行

@@ -81,11 +81,17 @@ struct MediaItem: Codable, Identifiable, Equatable {
         return nil
     }
 
-    /// 缩略图/封面（对应前端 mediaUrl）
-    var thumbPath: String? { pick(thumb_key, poster_key, storage_key) }
-    /// 浏览用地址：图片优先 EXIF 纠正版，视频优先转码版
+    /// 缩略图/封面（对应前端 mediaUrl）。
+    /// 视频不拿原片兜底：`.mov`/`.mp4` 解不出 UIImage，只会显示「图片解析失败」。
+    var thumbPath: String? {
+        if isVideo { return pick(thumb_key, poster_key) }
+        return pick(thumb_key, poster_key, storage_key)
+    }
+    /// 浏览用地址：图片优先 EXIF 纠正版；视频优先转码版。
+    /// 视频的 `play_key` 由服务端后台转码补上，刚传完那一刻还是空的——
+    /// 这时必须退到原片（`storage_key`），否则详情页会显示「没有可播放的视频」。
     var viewPath: String? {
-        if isVideo { return pick(play_key, storage_key) }
+        if isVideo { return pick(play_key, view_key, storage_key) }
         return pick(view_key, thumb_key, storage_key)
     }
 }
@@ -125,7 +131,8 @@ struct Spot: Codable, Identifiable, Equatable {
     var isStarred: Bool { starOn || ((starredMedia ?? 0) > 0) }
     var items: [MediaItem] { media ?? [] }
     var count: Int { itemCount ?? (media?.count ?? 0) }
-    var speciesList: [String] { species ?? [] }
+    /// 鱼种列表：老数据里可能存着「鲫鱼、鲤鱼」这种带标点的一整串，这里统一拆干净
+    var speciesList: [String] { SpeciesRules.normalize(species ?? []) }
     var hasVideoFlag: Bool { hasVideo ?? false }
     var coordinate: (Double, Double)? {
         guard let la = lat, let ln = lng, la != 0, ln != 0 else { return nil }

@@ -31,6 +31,8 @@ struct SyncMedia: Codable, Equatable {
     var note: String?
     var duration: String?
     var star: Int = 0
+    /// 原始文件（视频转码前就靠它播：AVPlayer 直接放 .mov/.mp4 没问题）
+    var storageKey: String = ""
     var thumbKey: String = ""
     var viewKey: String = ""
     var posterKey: String = ""
@@ -99,6 +101,7 @@ private struct SyncChangeData: Codable {
     var duration: String?
     var star: Int?
     var status: String?
+    var storageKey: String?
     var thumbKey: String?
     var viewKey: String?
     var posterKey: String?
@@ -492,7 +495,8 @@ final class SyncService {
                 spotId: data.spotId ?? 0, kind: data.kind ?? "photo",
                 title: data.title ?? "", shotAt: data.shotAt, lat: data.lat, lng: data.lng,
                 species: data.species ?? [], note: data.note, duration: data.duration,
-                star: data.star ?? 0, thumbKey: data.thumbKey ?? "", viewKey: data.viewKey ?? "",
+                star: data.star ?? 0, storageKey: data.storageKey ?? "",
+                thumbKey: data.thumbKey ?? "", viewKey: data.viewKey ?? "",
                 posterKey: data.posterKey ?? "", playKey: data.playKey ?? "",
                 playStatus: data.playStatus ?? "", isDeleted: data.isDeleted ?? false,
                 updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0)
@@ -538,9 +542,10 @@ final class SyncService {
                     id: m.id, spot_id: m.spotId, kind: m.kind,
                     title: m.title.isEmpty ? nil : m.title,
                     shot_at: m.shotAt, lat: m.lat, lng: m.lng,
-                    species: m.species.isEmpty ? nil : m.species.joined(separator: "、"),
+                    species: m.species.isEmpty ? nil : SpeciesRules.line(m.species),
                     note: m.note, duration: m.duration, star: m.star,
-                    storage_key: nil, thumb_key: m.thumbKey.isEmpty ? nil : m.thumbKey,
+                    storage_key: m.storageKey.isEmpty ? nil : m.storageKey,
+                    thumb_key: m.thumbKey.isEmpty ? nil : m.thumbKey,
                     poster_key: m.posterKey.isEmpty ? nil : m.posterKey,
                     view_key: m.viewKey.isEmpty ? nil : m.viewKey,
                     play_key: m.playKey.isEmpty ? nil : m.playKey,

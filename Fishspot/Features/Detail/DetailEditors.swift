@@ -18,7 +18,8 @@ struct SpeciesPicker: View {
         self.title = title
         self.initial = initial
         self.onSave = onSave
-        _selected = State(initialValue: initial)
+        // 老数据里可能存着带顿号的一整串，先在本地拆干净，保存时自然就写回干净的值
+        _selected = State(initialValue: SpeciesRules.normalize(initial))
     }
 
     var body: some View {
@@ -173,9 +174,12 @@ struct SpeciesPicker: View {
     }
 
     private func addKeyword() {
-        let name = keyword.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        if !selected.contains(name) { selected.append(name) }
+        // 允许一次输入「鲫鱼、鲤鱼」：按标点拆成多个，存进去的每个名字都不带符号
+        let names = SpeciesRules.split(keyword)
+        guard !names.isEmpty else { return }
+        for name in names where !selected.contains(name) {
+            selected.append(name)
+        }
         keyword = ""
     }
 }

@@ -50,3 +50,37 @@ enum SpotRules {
         return head.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
     }
 }
+
+/// 鱼种的输入与展示规则：一个鱼种就是一条干净的名字，带不进任何标点。
+///
+/// 服务端 `join_species()` 会用同一组分隔符再拆一遍（`、,，/;；空白`），
+/// 所以这里多拆一次也不会与库里的写法打架。
+enum SpeciesRules {
+    /// 分隔符：顿号、中英文逗号、分号、斜杠、竖线、全角空格与常规空白
+    private static let separators =
+        CharacterSet(charactersIn: "、,，;；/|｜　 \n\t\r")
+
+    /// 「鲫鱼、鲤鱼」→ ["鲫鱼","鲤鱼"]
+    static func split(_ text: String?) -> [String] {
+        guard let text = text, !text.isEmpty else { return [] }
+        return text.components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 把一组可能夹带标点的输入摊平成干净、去重的鱼种列表
+    static func normalize(_ list: [String]) -> [String] {
+        var out: [String] = []
+        for raw in list {
+            for name in split(raw) where !out.contains(name) {
+                out.append(name)
+            }
+        }
+        return out
+    }
+
+    /// 展示用一行文本：只用空格分隔，不带顿号之类的标点
+    static func line(_ list: [String]) -> String {
+        normalize(list).joined(separator: " ")
+    }
+}

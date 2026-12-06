@@ -229,7 +229,7 @@ struct SpotDetailView: View {
         ZStack {
             TabView(selection: $index) {
                 ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
-                    page(pair.element, isFirst: pair.offset == 0)
+                    page(pair.element)
                         .tag(pair.offset)
                 }
             }
@@ -273,7 +273,7 @@ struct SpotDetailView: View {
     }
 
     @ViewBuilder
-    private func page(_ media: MediaItem, isFirst: Bool) -> some View {
+    private func page(_ media: MediaItem) -> some View {
         ZStack {
             Color.black
 
@@ -284,19 +284,10 @@ struct SpotDetailView: View {
                              localURL: localFileURL(media),
                              posterLocal: media.localPoster)
             } else if media.viewPath != nil || media.localPoster != nil {
-                if isFirst {
-                    // 几何动画的源只由相册卡片声明（AlbumView 里那份）。
-                    // 详情页这一份必须 isSource: false，否则同一 id 出现两个 source，
-                    // SwiftUI 行为未定义，实测表现为详情页图片不渲染。
-                    RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
-                        .matchedGeometryEffect(
-                            id: "cover-\(spot.key)",
-                            in: namespace,
-                            isSource: false
-                        )
-                } else {
-                    RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
-                }
+                // 不要在这一页再声明 matchedGeometryEffect：相册卡片是几何动画的源，
+                // 详情页这份一旦挂上，首图会被源卡片的尺寸/位置粘住（实测首图偏移、
+                // 被裁掉一截），其它页都正常。整页用 transition(.opacity) 淡入即可。
+                RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
             } else {
                 missing
             }
@@ -339,15 +330,6 @@ struct SpotDetailView: View {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .stroke(pair.offset == index ? Theme.primary : Color.clear, lineWidth: 2)
                                 )
-                                .overlay(alignment: .bottomLeading) {
-                                    // 还在排队上传的素材：缩略图上标一个上传箭头
-                                    if pair.element.isLocalOnly {
-                                        Image(systemName: "arrow.up.circle.fill")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundColor(.white)
-                                            .padding(3)
-                                    }
-                                }
                                 .overlay(alignment: .bottomTrailing) {
                                     if pair.element.isVideo {
                                         Image(systemName: "play.fill")
@@ -421,7 +403,7 @@ struct SpotDetailView: View {
 
             editableRow(
                 key: "鱼种",
-                value: spot.speciesList.isEmpty ? "未填写" : spot.speciesList.joined(separator: "、"),
+                value: spot.speciesList.isEmpty ? "未填写" : SpeciesRules.line(spot.speciesList),
                 empty: spot.speciesList.isEmpty
             ) {
                 route = .spotSpecies(spot)
@@ -475,20 +457,8 @@ struct SpotDetailView: View {
 
                 Spacer()
 
-                if media.isLocalOnly {
-                    // 服务端还没有这条素材：改名/星标/删除都等它落库之后再给
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.circle")
-                            .font(.system(size: 10))
-                        Text(media.localNote ?? "待上传")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Theme.primary.opacity(0.9))
-                    .clipShape(Capsule())
-                } else {
+                // 卡片上不显示上传状态：进度只在「上传」页看，素材卡片保持干净
+                if !media.isLocalOnly {
                     Button {
                         Task { await app.toggleMediaStarInPlace(media, in: spot) }
                     } label: {
@@ -519,24 +489,8 @@ struct SpotDetailView: View {
                 Spacer()
             }
 
-            if media.isLocalOnly {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let p = media.localProgress, p < 1, (media.localNote ?? "").contains("上传") {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.15))
-                                Capsule().fill(Theme.primary.opacity(0.9))
-                                    .frame(width: max(2, geo.size.width * min(1, max(0, p))))
-                            }
-                        }
-                        .frame(height: 3)
-                    }
-                    Text("这条素材还在你手机上，上传完成后会自动出现在其他设备上；现在就能看、能播。")
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.45))
-                        .lineSpacing(2)
-                }
-            } else {
+            // 还没落库的素材：不显示上传进度，也不给编辑（改了服务端也没这条记录）
+            if !media.isLocalOnly {
                 editableRow(
                     key: "鱼种",
                     value: (media.species?.isEmpty == false) ? media.species! : "未填写",
@@ -698,9 +652,8 @@ private enum EditRoute: Identifiable {
     }
 }
 
-/// 鱼种文本拆成数组（服务端用「、」分隔，也兼容逗号/斜杠）
+/// 鱼种文本拆成数组（规则见 `SpeciesRules`：顿号/逗号/分号/斜杠/空白都算分隔，
+/// 拆出来的每个名字都不带标点）
 private func splitSpecies(_ text: String?) -> [String] {
-    guard let text = text, !text.isEmpty else { return [] }
-    let seps = CharacterSet(charactersIn: "、,，/;； \n")
-    return text.components(separatedBy: seps).filter { !$0.isEmpty }
+    SpeciesRules.split(text)
 }

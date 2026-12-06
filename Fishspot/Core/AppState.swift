@@ -359,16 +359,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 鱼种在库里是以「、」分隔的一句文本
-    private func speciesText(_ list: [String]) -> String {
-        list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "、")
-    }
-
     func setSpotSpecies(_ spot: Spot, species: [String]) async {
-        let list = species.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let text = list.joined(separator: "、")
+        // 输入里可能夹着「鲫鱼、鲤鱼」这种一串：先拆成一个个干净的名字再上报
+        let list = SpeciesRules.normalize(species)
+        let text = SpeciesRules.line(list)
         if pushLocal(spot: spot, fields: ["species": list]) {
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
         }
@@ -397,8 +391,8 @@ final class AppState: ObservableObject {
     }
 
     func setMediaSpecies(_ media: MediaItem, in spot: Spot, species: [String]) async {
-        let list = species.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let text = list.joined(separator: "、")
+        let list = SpeciesRules.normalize(species)
+        let text = SpeciesRules.line(list)
         if pushLocal(media: media, fields: ["species": list]) {
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
         }
