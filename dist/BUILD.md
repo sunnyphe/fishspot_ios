@@ -2,6 +2,7 @@
 
 | 版本 | 构建 | 产物 | 大小 | SHA-256 | Workflow |
 | --- | --- | --- | --- | --- | --- |
+| v1.6.1 | 44 | `Fishspot-iOS-v1.6.1-unsigned.ipa` | 1636033 B | `d5f98ff3b6e06a821f5b1fe2433f70cd64a64ebf5b2fc345ff7a83d6f5aa94f6` | run 47647157324 |
 | v1.6.0 | 41 | `Fishspot-iOS-v1.6.0-unsigned.ipa` | 1639097 B | `e5a218a926951ca85be6ac28781efb1dfcd2d5575ee7c6f0449c82587617f721` | run 47643781404 |
 | v1.5.0 | 38 | `Fishspot-iOS-v1.5.0-unsigned.ipa` | 1599087 B | `e2dc39a3b9b4b84a86de6707b1a86a4311468b3dcaa30a4859d60d09fb45a61e` | run 47640151580 |
 | v1.4.0 | 27 | `Fishspot-iOS-v1.4.0-unsigned.ipa` | 1571854 B | `2e9ac03271b734910985ea4b8dc1db4106e8d222e1fe5e44dd0b4a768de0de5d` | run 47615517020 |
@@ -16,4 +17,4 @@
 - 构建环境：GitHub Actions `macos-15`，Xcode 16，`xcodebuild archive`
 - 签名：`CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、`CODE_SIGN_IDENTITY=""`
 - 校验：IPA 内无 `_CodeSignature`，`codesign -dv` 无 `Authority=Apple`
-- 包内版本：v1.6.0 为 `1.6.0 (41)`、v1.5.0 为 `1.5.0 (38)`、v1.4.0 为 `1.4.0 (27)`、v1.3.0 为 `1.3.0 (24)`、v1.2.0 为 `1.2.0 (19)`、v1.1.1 为 `1.1.1 (14)`、v1.1.0 为 `1.1.0 (11)`、v1.0.2 为 `1.0.2 (5)`、v1.0.1 为 `1.0.1 (4)`、v1.0.0 为 `1.0.0 (1)`；最低系统 iOS 16.0
+- 包内版本：v1.6.1 为 `1.6.1 (44)`、v1.6.0 为 `1.6.0 (41)`、v1.5.0 为 `1.5.0 (38)`、v1.4.0 为 `1.4.0 (27)`、v1.3.0 为 `1.3.0 (24)`、v1.2.0 为 `1.2.0 (19)`、v1.1.1 为 `1.1.1 (14)`、v1.1.0 为 `1.1.0 (11)`、v1.0.2 为 `1.0.2 (5)`、v1.0.1 为 `1.0.1 (4)`、v1.0.0 为 `1.0.0 (1)`；最低系统 iOS 16.0
