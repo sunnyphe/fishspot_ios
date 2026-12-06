@@ -182,6 +182,36 @@ final class SyncService {
         spots = derive()
         await refreshRules()
         await syncNow()
+        await backfillProvisionalNames()
+    }
+
+    /// 老版本的钓点名字是「2025-08-14 钓点」这类日期兜底名（那时还没有地名服务）。
+    /// 每次启动顺手把仍然是临时名的点改成地名：只动日期格式的名字，最多 20 个，
+    /// 地名有本地缓存，改完再同步一次，之后就再也不会命中。
+    private var backfillDone = false
+
+    private func backfillProvisionalNames() async {
+        guard !backfillDone else { return }
+        backfillDone = true
+        var budget = 20
+        var changed = false
+        for s in snapshot.spots where !s.isDeleted && budget > 0 {
+            guard SpotRules.isProvisionalName(s.name), let lat = s.lat, let lng = s.lng else { continue }
+            budget -= 1
+            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng) else { break }
+            let alive = snapshot.spots
+                .filter { !$0.isDeleted && $0.uuid != s.uuid }
+                .map { $0.name }
+            _ = localUpdateSpot(uuid: s.uuid, fields: [
+                "name": SpotRules.uniqueName(info.name, existing: alive),
+                "place": info.place,
+            ])
+            changed = true
+        }
+        if changed {
+            await syncNow()
+            onSpotsChanged?()
+        }
     }
 
     private var lastAccountId: Int?
@@ -194,6 +224,7 @@ final class SyncService {
         loaded = false
         lastAccountId = nil
         accountId = nil
+        backfillDone = false
     }
 
     // MARK: - 建点（与服务端同一套规则）
@@ -236,20 +267,62 @@ final class SyncService {
 
     /// 导入素材时调用：能归入已有钓点就归入，否则在本地立刻建一个并马上上行。
     /// 建点不等上传完成，所以断网时也能「导入即见」。
-    func resolveSpot(lat: Double, lng: Double, shotAt: Date?) -> String {
+    ///
+    /// 名字必须是地名（区+街道），与服务端入库时同一套规则：
+    /// 先看本地缓存（同一片水域导过就秒回，断网也有），再问 `/api/geo/reverse`；
+    /// 都拿不到才退回「日期 钓点」，那与服务端逆地理失败时的兜底完全一致。
+    func resolveSpot(lat: Double, lng: Double, shotAt: Date?) async -> String {
         if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
-        let alive = snapshot.spots.filter { !$0.isDeleted }.map { $0.name }
-        let name = SpotRules.uniqueName(SpotRules.fallbackName(shotAt ?? Date()), existing: alive)
-        return localCreateSpot(name: name, lat: lat, lng: lng)
+        if let info = await PlaceResolver.fetch(lat: lat, lng: lng) {
+            return createSpot(named: info.name, place: info.place, lat: lat, lng: lng)
+        }
+        let uuid = createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
+                              lat: lat, lng: lng)
+        // 这一刻问不到地名（断网 / 逆地理超时）：先按日期兜底，等能问了自动改名
+        refineNameLater(uuid: uuid, lat: lat, lng: lng)
+        return uuid
     }
 
+    /// 建点：重名补序号（`XX · 2`），与服务端 `spot_name_for` 同一口径
     @discardableResult
-    func localCreateSpot(name: String, lat: Double, lng: Double, note: String = "") -> String {
+    private func createSpot(named raw: String, place: String, lat: Double, lng: Double) -> String {
+        let alive = snapshot.spots.filter { !$0.isDeleted }.map { $0.name }
+        return localCreateSpot(name: SpotRules.uniqueName(raw, existing: alive),
+                               lat: lat, lng: lng, place: place)
+    }
+
+    /// 临时名（日期兜底）的钓点，后来问到了地名就换掉
+    private func refineNameLater(uuid: String, lat: Double, lng: Double) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng) else { return }
+            guard let i = self.snapshot.spots.firstIndex(where: { $0.uuid == uuid }),
+                  !self.snapshot.spots[i].isDeleted,
+                  SpotRules.isProvisionalName(self.snapshot.spots[i].name) else { return }
+            let alive = self.snapshot.spots
+                .filter { !$0.isDeleted && $0.uuid != uuid }
+                .map { $0.name }
+            _ = self.localUpdateSpot(uuid: uuid, fields: [
+                "name": SpotRules.uniqueName(info.name, existing: alive),
+                "place": info.place,
+            ])
+            await self.syncNow()
+            self.onSpotsChanged?()
+        }
+    }
+
+    /// 派生结果变化（本地改完、同步回来）时通知界面
+    var onSpotsChanged: (() -> Void)?
+
+    @discardableResult
+    func localCreateSpot(name: String, lat: Double, lng: Double, place: String = "",
+                         note: String = "") -> String {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, note: note, updatedTs: nowMs())
+        let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, place: place,
+                            note: note, updatedTs: nowMs())
         snapshot.spots.append(spot)
         enqueue(entity: "spot", op: "create", uuid: uuid,
-                fields: ["name": name, "lat": lat, "lng": lng, "note": note])
+                fields: ["name": name, "lat": lat, "lng": lng, "place": place, "note": note])
         persist()
         spots = derive()
         return uuid
@@ -260,6 +333,7 @@ final class SyncService {
     func localUpdateSpot(uuid: String, fields: [String: Any]) -> [Spot] {
         guard let i = snapshot.spots.firstIndex(where: { $0.uuid == uuid }) else { return spots }
         if let v = fields["name"] as? String { snapshot.spots[i].name = v }
+        if let v = fields["place"] as? String { snapshot.spots[i].place = v }
         if let v = fields["note"] as? String { snapshot.spots[i].note = v }
         if let v = fields["star"] as? Bool { snapshot.spots[i].star = v ? 1 : 0 }
         if let v = fields["star"] as? Int { snapshot.spots[i].star = v }
@@ -451,14 +525,16 @@ final class SyncService {
         let aliveSpots = snapshot.spots.filter { !$0.isDeleted }
         var out: [Spot] = []
         for s in aliveSpots {
-            var list = bySpot[s.uuid] ?? []
-            // 与服务端一致：拍摄时间倒序、同时间按 id 倒序
-            list.sort { a, b in
-                let ashot = a.shotAt ?? "", bshot = b.shotAt ?? ""
-                return ashot == bshot ? a.id > b.id : ashot > bshot
-            }
-            let items: [MediaItem] = list.map { m in
-                MediaItem(
+            let serverMedia = bySpot[s.uuid] ?? []
+            let known = Set(serverMedia.map { $0.uuid })
+
+            // 一条素材的排序权重：拍摄时间倒序，同一时间按「新的在前」
+            var rows: [(item: MediaItem, shotAt: String, weight: Int)] = []
+            for m in serverMedia {
+                let note = UploadManager.shared.localNote(forMedia: m.uuid)
+                // 封面优先用本机那份（刚由这台手机上传的素材）：不闪、也不用等网络
+                let poster = LocalPreview.existingPoster(mediaUuid: m.uuid)
+                let item = MediaItem(
                     id: m.id, spot_id: m.spotId, kind: m.kind,
                     title: m.title.isEmpty ? nil : m.title,
                     shot_at: m.shotAt, lat: m.lat, lng: m.lng,
@@ -468,11 +544,39 @@ final class SyncService {
                     poster_key: m.posterKey.isEmpty ? nil : m.posterKey,
                     view_key: m.viewKey.isEmpty ? nil : m.viewKey,
                     play_key: m.playKey.isEmpty ? nil : m.playKey,
-                    uuid: m.uuid, updatedTs: m.updatedTs, is_deleted: 0)
+                    uuid: m.uuid, updatedTs: m.updatedTs, is_deleted: 0,
+                    localPath: UploadManager.shared.localFileURL(forMedia: m.uuid)?.path,
+                    localPoster: poster,
+                    localNote: note?.text, localProgress: note?.progress)
+                rows.append((item, m.shotAt ?? "", m.id))
             }
-            let latest = list.compactMap { $0.shotAt }.max() ?? ""
-            let first = list.first
-            let coverKey = first.map { $0.thumbKey.isEmpty ? $0.posterKey : $0.thumbKey } ?? ""
+
+            // 还只在手机队列里、服务端没有的素材：也要立刻出现在相册里，
+            // 这样「导入完点进详情就能看/播」，而不是等上传完才蹦出来。
+            for local in UploadManager.shared.localMedia(forSpot: s.uuid) where !known.contains(local.uuid) {
+                let shotText = SyncService.stampText(local.shotAt ?? local.createdAt)
+                let note = UploadManager.shared.localNote(forMedia: local.uuid, includeFinished: true)
+                let item = MediaItem(
+                    id: 0, spot_id: s.id, kind: local.isVideo ? "video" : "photo",
+                    title: String(shotText.prefix(10)),
+                    shot_at: shotText, lat: s.lat, lng: s.lng,
+                    species: nil, note: nil, duration: nil, star: 0,
+                    storage_key: nil, thumb_key: nil, poster_key: nil,
+                    view_key: nil, play_key: nil,
+                    uuid: local.uuid, updatedTs: 0, is_deleted: 0,
+                    localPath: local.fileURL?.path, localPoster: local.posterPath,
+                    localNote: note?.text ?? "待上传",
+                    localProgress: note?.progress)
+                // 同拍摄时间时本地这条排前面（weight 用时间戳，一定大于库里的自增 id）
+                rows.append((item, shotText, Int(local.createdAt.timeIntervalSince1970)))
+            }
+
+            rows.sort { a, b in
+                a.shotAt == b.shotAt ? a.weight > b.weight : a.shotAt > b.shotAt
+            }
+            let items = rows.map { $0.item }
+            let latest = rows.compactMap { $0.shotAt.isEmpty ? nil : $0.shotAt }.max() ?? ""
+            let coverKey = items.first?.thumbPath ?? ""
             out.append(Spot(
                 id: s.id, name: s.name, lat: s.lat, lng: s.lng, place: s.place, note: s.note,
                 star: s.star, itemCount: items.count,
@@ -486,6 +590,24 @@ final class SyncService {
         }
         out.sort { ($0.updatedTs ?? 0) > ($1.updatedTs ?? 0) }
         return out
+    }
+
+    /// 与服务端 `shot_at` 同格式（本地时间 `yyyy-MM-dd HH:mm:ss`），
+    /// 否则「本地这条」和「服务端那条」排序会错位。
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
+    static func stampText(_ date: Date) -> String {
+        stampFormatter.string(from: date)
+    }
+
+    /// 本地队列的素材有变化（入队 / 封面生成好 / 上传完成）时重算派生结果
+    func refreshLocalMedia() {
+        spots = derive()
     }
 
     /// 服务端刚上传完的素材：本地立刻补一条，界面不等下一次 pull

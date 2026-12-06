@@ -183,7 +183,7 @@ struct UploadSheet: View {
     }
 
     private var hint: some View {
-        Text("选完素材就按它自带的定位在本地建好钓点（同一处会归入同一个相册），所以相册里立刻能看到它，此时照片还在排队上传。\n关掉这个页面、退到后台、甚至退出 App 都不会丢任务：素材已复制到本机队列，下次打开自动从断点续传。没有定位信息的素材服务端不收，请先在相机里开启定位。")
+        Text("选完素材就按它自带的定位在本地建好钓点：名字取地名（区+街道，与服务端同一套规则），同一处会归入同一个相册。素材立刻出现在相册里，点进去就能看照片、播视频，这时它们还在排队上传。\n关掉这个页面、退到后台、甚至退出 App 都不会丢任务：素材已复制到本机队列，下次打开自动从断点续传。没有定位信息的素材服务端不收，请先在相机里开启定位。")
             .font(.system(size: 11.5))
             .foregroundColor(Theme.ink2)
             .lineSpacing(3)
@@ -204,9 +204,11 @@ struct UploadSheet: View {
             let label = "\(mgr.tasks.count + batch.count + 1)"
             guard var media = await MediaImporter.load(item, displayName: "素材 \(label)") else { continue }
             // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
-            // 这一步不依赖网络，也不等上传完成，所以相册里立刻就能看到这个钓点。
+            // 这一步不等上传完成，所以相册里立刻就能看到这个钓点；
+            // 新建时名字取地名（区+街道），与服务端入库时同一个来源（/api/geo/reverse）。
             if let tag = await GeoReader.read(media.url, isVideo: media.isVideo) {
-                media.spotUuid = SyncService.shared.resolveSpot(
+                media.shotAt = tag.shotAt
+                media.spotUuid = await SyncService.shared.resolveSpot(
                     lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
             } else {
                 noGps += 1

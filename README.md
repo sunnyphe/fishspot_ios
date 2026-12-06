@@ -3,7 +3,7 @@
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
 数据直接走线上接口 `https://fishspot.pheapp.com`。
 
-- 版本：**v1.5.0**（`MARKETING_VERSION = 1.5.0`）
+- 版本：**v1.6.0**（`MARKETING_VERSION = 1.6.0`）
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -14,7 +14,7 @@
 ```
 Fishspot/
 ├─ App/            入口与根视图
-├─ Core/           主题 token、模型、网络、登录态、图片缓存、上传队列（分片 + 断点续传）
+├─ Core/           主题 token、模型、网络、登录态、图片缓存、地名、本地封面、上传队列（分片 + 断点续传）
 ├─ Features/
 │  ├─ Login/       登录页 + 滑块人机验证
 │  ├─ Album/       顶栏、相册（网格/列表、搜索、筛选）
@@ -35,7 +35,7 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
 2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.5.0-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.6.0-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -97,22 +97,28 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
    回到前台或点「继续上传」继续；服务端会话 7 天后过期则自动重新开局；
 5. 上传完成 / 重复跳过会删掉本地副本，清单保留 7 天可查，顶栏上传按钮上的数字是未完成数量。
 
-## 本地建点（v1.5.0）
+## 本地建点与本地预览（v1.5.0 / v1.6.0）
 
-导入素材的那一刻就把钓点建好，而不是等整段文件传完：
+导入素材的那一刻就把钓点建好、把素材显示出来，而不是等整段文件传完：
 
 1. 素材落沙盒队列后，用 ImageIO 读照片 EXIF / 用 AVAsset 读视频的 QuickTime 定位；
 2. 在本地已有的钓点里找 **500 米内最近的一个**（半径来自 `GET /api/sync/rules`，
    距离用与服务端完全相同的 haversine，取整到米），命中就归入；
-3. 没命中就本地新建：`YYYY-MM-DD 钓点`，重名按 `XX · 2` 递增——与服务端
-   `spot_name_for()` 同规则，所以服务端不会再把名字改一遍；
-4. 新钓点立刻出现在相册里（`spot.uuid` 已在本地生成），同时进 outbox 上行；
-5. 上传前先确认这个钓点已经在服务端（`ensureSpotSynced`），拿到服务端确认后
+3. 没命中就本地新建，名字直接是 **地名（区 + 街道）**：先查本地地名缓存
+   （约 110 米网格，同一片水域导过就秒回、断网也有），再问 `GET /api/geo/reverse`。
+   该接口与服务端入库时共用 `region_base_name()`，所以两端拼出来的名字一致，
+   不会出现「临安区玲珑街道」和「玲珑街道」两种写法；重名按 `XX · 2` 递增；
+4. 地名一时拿不到（断网 / 逆地理超时）才退回 `YYYY-MM-DD 钓点`，等服务恢复后
+   自动改成地名；老版本留下的日期兜底名也会在启动时按同样规则补改（每次最多 20 个）；
+5. 新钓点与其中的素材立刻出现在相册里（`spot.uuid` 已在本地生成），同时进 outbox 上行；
+6. 素材详情立刻可用：照片读本机降采样封面（`LocalPreview`，1600px），视频直接播
+   队列里的原片；相册封面、缩略条、视频占位都走同一份本机封面，不依赖上传与签名；
+7. 上传前先确认这个钓点已经在服务端（`ensureSpotSynced`），拿到服务端确认后
    才发 `init`，并把 `spotUuid` + `mediaUuid` 一起带上——服务端沿用这两个 uuid，
    于是两端从第一条素材起就是同一条记录，不会出现「服务端按坐标又建了一个点」。
 
-两端的规则参数只有一处来源：客户端不写死半径，`/api/sync/rules` 取不到才回落默认 500。
-本地命名用设备时区取日期（服务端用业务时区），跨时区使用时名字可能差一天，可手动改名。
+两端的规则参数只有一处来源：客户端不写死半径，`/api/sync/rules` 取不到才回落默认 500；
+地名只有一处拼法：`/api/geo/reverse` 的 `name` 字段。
 
 ## 双向同步（v1.4.0）
 
@@ -137,6 +143,8 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `GET /api/spots`、`GET /api/spots/{id}` | 相册与详情 |
 | `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、鱼种、备注、删除相册 |
 | `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材改名、星标、鱼种、备注、微调坐标、删除 |
+| `GET /api/geo/reverse` | 逆地理 → 钓点地名（区+街道）与完整地址 |
+| `GET /api/sync/rules` | 建点规则（归并半径、兜底名模板、名称长度） |
 | `GET /api/species/suggestions` | 鱼种候选（最近使用 + 常见鱼种） |
 | `POST /api/me/password` | 修改密码（返回新 token） |
 | `POST /api/auth/sms/send`、`/api/auth/login-sms`、`/api/auth/register`、`/api/auth/reset-by-sms` | 短信登录、注册、找回密码 |
@@ -151,6 +159,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.6.0 | 2026-12-07 | 导入即出名 + 导入即可看：相册名直接取地名（区+街道），与 `/api/geo/reverse`（服务端同一套 `region_base_name`）一致，本地按 110 米网格缓存、断网退日期兜底并自动补改；详情页与相册封面改用本机原片/首帧，照片秒看、视频秒播，不再等上传完成；上传中素材在详情页显示进度并暂时收起改名/星标/删除 |
 | v1.5.0 | 2026-12-06 | 建钓点搬到 App 本地：导入照片/视频时读内嵌 GPS，按服务端同一套规则（`/api/sync/rules` 下发的 500 米半径 + 同样的 haversine + 同样的重名序号）就地建点或归并，离线也成立、导入即可见；上传时把 `spotUuid`/`mediaUuid` 一并交给服务端沿用，不再由服务端另建；相册卡片显示「待传 N」，空相册也有可编辑的空态 |
 | v1.4.0 | 2026-12-06 | 启动页改成只显示图标并做呼吸动画；接入双向增量同步：钓点/素材都有全局 UUID，本地优先读写（离线可用），人工操作先落本地再进 outbox 上行，用游标拉服务端增量；删除统一软删除、冲突按「删除优先 → 最后修改胜出」自动消解 |
 | v1.3.0 | 2026-12-05 | 上传改「任务制 + 断点续传」：选中的素材复制进沙盒队列并写清单，4MB 分片经 `/api/upload/resumable/*` 上传；关弹窗/退后台/杀掉 App 都不丢任务，重新进入自动按服务端 `received` 只补差集续传；上传失败按指数退避重试，连续失败停在「待续传」可手动继续；顶栏显示未完成数量；选择素材改为文件级导入，不再把整段视频读进内存 |

@@ -31,6 +31,9 @@ struct UploadTask: Identifiable, Codable, Equatable {
     var note: String
     /// 本地建好/匹配好的钓点（nil = 交给服务端按坐标归并）
     var spotUuid: String?
+    /// 素材自带的拍摄时间（EXIF / 视频元数据）；服务端也会自己抽一次，
+    /// 这里存是为了「还没上传」时相册里就能按拍摄时间排序、显示日期
+    var shotAt: Date?
     /// 本地给这条素材分配的 uuid，服务端会原样使用。
     /// 必须是可选：v1.4 及更早的清单没有这个字段，非可选会整份解码失败（等于丢任务）
     var mediaUuid: String?
@@ -67,12 +70,12 @@ struct UploadTask: Identifiable, Codable, Equatable {
     static func make(id: String, name: String, displayName: String, ext: String,
                      size: Int, mime: String, isVideo: Bool,
                      species: String, note: String, accountId: Int,
-                     spotUuid: String? = nil, mediaUuid: String = "") -> UploadTask {
+                     spotUuid: String? = nil, shotAt: Date? = nil, mediaUuid: String = "") -> UploadTask {
         let now = Date()
         return UploadTask(
             id: id, name: name, displayName: displayName, ext: ext, size: size,
             mime: mime, isVideo: isVideo, species: species, note: note,
-            spotUuid: spotUuid,
+            spotUuid: spotUuid, shotAt: shotAt,
             mediaUuid: mediaUuid.isEmpty
                 ? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
                 : mediaUuid,
@@ -81,6 +84,24 @@ struct UploadTask: Identifiable, Codable, Equatable {
             attempts: 0, createdAt: now, updatedAt: now
         )
     }
+}
+
+/// 队列里的一条素材在相册里的样子。
+///
+/// 服务端还没有这条记录时（还在排队 / 刚传完等同步），相册与详情页就靠它渲染：
+/// 照片直接看本机封面、视频直接播本机原片，全程不等上传完成。
+struct LocalTaskMedia {
+    let uuid: String
+    let isVideo: Bool
+    let title: String
+    let shotAt: Date?
+    let createdAt: Date
+    /// 本机原片；上传完成后队列会把它删掉，此时为 nil
+    let fileURL: URL?
+    /// 本机封面图路径
+    let posterPath: String?
+    let status: UploadTask.Status
+    let progress: Double
 }
 
 /// 任务的持久化：清单用 JSON，素材原文件按 `<taskID>.<ext>` 存同一个目录。

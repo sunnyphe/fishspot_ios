@@ -116,7 +116,8 @@ struct SpotsMapView: View {
     private func card(_ spot: Spot) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
+                RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
+                            localPath: spot.items.first?.localPoster)
                     .frame(width: 62, height: 62)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -266,7 +267,8 @@ struct SpotsMapView: View {
         } label: {
             HStack(spacing: 10) {
                 ZStack {
-                    RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
+                    RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
+                                localPath: spot.items.first?.localPoster)
                         .frame(width: 46, height: 46)
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))

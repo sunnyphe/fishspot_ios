@@ -10,6 +10,10 @@ import AVKit
 struct VideoSurface: View {
     let path: String?
     let poster: String?
+    /// 还没上传完的视频：本机原片路径，直接播，不用等上传也不用签名
+    var localURL: URL? = nil
+    /// 本机封面（首帧），远程封面还没有时先用它占位
+    var posterLocal: String? = nil
 
     @State private var player: AVPlayer?
     @State private var errorText: String?
@@ -23,8 +27,8 @@ struct VideoSurface: View {
                 VideoPlayer(player: player)
             } else {
                 // 未就绪：先显示封面，视觉上不是黑屏
-                if let poster = poster, !poster.isEmpty {
-                    RemoteImage(path: poster, contentMode: .fit)
+                if (poster?.isEmpty == false) || (posterLocal?.isEmpty == false) {
+                    RemoteImage(path: poster, contentMode: .fit, localPath: posterLocal)
                         .opacity(0.85)
                 }
 
@@ -59,7 +63,7 @@ struct VideoSurface: View {
                 }
             }
         }
-        .task(id: "\(path ?? "")|\(attempt)") {
+        .task(id: "\(localURL?.path ?? "")|\(path ?? "")|\(attempt)") {
             await prepare()
         }
         .onDisappear {
@@ -69,13 +73,25 @@ struct VideoSurface: View {
     }
 
     private func prepare() async {
+        player?.pause()
+        player = nil
+        errorText = nil
+
+        // 1) 本机原片优先：刚导入、还在排队的视频，用户点开就该立刻播
+        if let local = localURL, FileManager.default.fileExists(atPath: local.path) {
+            let asset = AVURLAsset(url: local)
+            if (try? await asset.load(.isPlayable)) == true {
+                let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                p.play()
+                player = p
+                return
+            }
+        }
+
         guard let path = path, !path.isEmpty else {
             errorText = "这个素材没有可播放的视频"
             return
         }
-        player?.pause()
-        player = nil
-        errorText = nil
 
         // 签名临近过期先续签，避免播到一半 403
         await APIClient.shared.ensureFreshMediaToken()

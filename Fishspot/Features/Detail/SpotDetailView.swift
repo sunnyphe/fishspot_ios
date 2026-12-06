@@ -196,7 +196,9 @@ struct SpotDetailView: View {
                 Text(waitingCount > 0 ? "还有 \(waitingCount) 项在排队上传" : "这个相册还没有素材")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(.white.opacity(0.92))
-                Text("钓点是导入素材时按它自带的定位在本地建的，上传完成后照片会自己出现在这里")
+                Text(waitingCount > 0
+                     ? "这些素材还在上传队列里，传完会自动出现在这里，也可以先到上传页看进度"
+                     : "导入照片/视频时，会按素材自带的定位自动建好钓点并归到这里")
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.55))
                     .multilineTextAlignment(.center)
@@ -226,7 +228,7 @@ struct SpotDetailView: View {
     private var filledStage: some View {
         ZStack {
             TabView(selection: $index) {
-                ForEach(Array(medias.enumerated()), id: \.element.id) { pair in
+                ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
                     page(pair.element, isFirst: pair.offset == 0)
                         .tag(pair.offset)
                 }
@@ -276,26 +278,37 @@ struct SpotDetailView: View {
             Color.black
 
             if media.isVideo {
-                VideoSurface(path: media.viewPath, poster: media.thumbPath)
-            } else if let path = media.viewPath {
+                // 排队中的视频直接播本机原片；上传完成后队列文件已删，自动落到远程地址
+                VideoSurface(path: media.viewPath,
+                             poster: media.thumbPath,
+                             localURL: localFileURL(media),
+                             posterLocal: media.localPoster)
+            } else if media.viewPath != nil || media.localPoster != nil {
                 if isFirst {
                     // 几何动画的源只由相册卡片声明（AlbumView 里那份）。
                     // 详情页这一份必须 isSource: false，否则同一 id 出现两个 source，
                     // SwiftUI 行为未定义，实测表现为详情页图片不渲染。
-                    RemoteImage(path: path, contentMode: .fit)
+                    RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
                         .matchedGeometryEffect(
                             id: "cover-\(spot.key)",
                             in: namespace,
                             isSource: false
                         )
                 } else {
-                    RemoteImage(path: path, contentMode: .fit)
+                    RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
                 }
             } else {
                 missing
             }
         }
         .clipped()
+    }
+
+    /// 只在本机文件确实存在时才返回：上传完成后队列会删掉原片，这时得走远程
+    private func localFileURL(_ media: MediaItem) -> URL? {
+        guard let p = media.localPath, !p.isEmpty,
+              FileManager.default.fileExists(atPath: p) else { return nil }
+        return URL(fileURLWithPath: p)
     }
 
     private var missing: some View {
@@ -314,11 +327,11 @@ struct SpotDetailView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
-                    ForEach(Array(medias.enumerated()), id: \.element.id) { pair in
+                    ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
                         Button {
                             index = pair.offset
                         } label: {
-                            RemoteImage(path: pair.element.thumbPath)
+                            RemoteImage(path: pair.element.thumbPath, localPath: pair.element.localPoster)
                                 .frame(width: 50, height: 50)
                                 .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -326,6 +339,15 @@ struct SpotDetailView: View {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .stroke(pair.offset == index ? Theme.primary : Color.clear, lineWidth: 2)
                                 )
+                                .overlay(alignment: .bottomLeading) {
+                                    // 还在排队上传的素材：缩略图上标一个上传箭头
+                                    if pair.element.isLocalOnly {
+                                        Image(systemName: "arrow.up.circle.fill")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(3)
+                                    }
+                                }
                                 .overlay(alignment: .bottomTrailing) {
                                     if pair.element.isVideo {
                                         Image(systemName: "play.fill")
@@ -439,34 +461,52 @@ struct SpotDetailView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
                     .lineLimit(1)
-                Button {
-                    route = .renameMedia(spot, media)
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.5))
+
+                if !media.isLocalOnly {
+                    Button {
+                        route = .renameMedia(spot, media)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 Spacer()
 
-                Button {
-                    Task { await app.toggleMediaStarInPlace(media, in: spot) }
-                } label: {
-                    Image(systemName: media.starOn ? "star.fill" : "star")
-                        .font(.system(size: 14))
-                        .foregroundColor(media.starOn ? Theme.accent : .white.opacity(0.6))
-                }
-                .buttonStyle(.plain)
+                if media.isLocalOnly {
+                    // 服务端还没有这条素材：改名/星标/删除都等它落库之后再给
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.circle")
+                            .font(.system(size: 10))
+                        Text(media.localNote ?? "待上传")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Theme.primary.opacity(0.9))
+                    .clipShape(Capsule())
+                } else {
+                    Button {
+                        Task { await app.toggleMediaStarInPlace(media, in: spot) }
+                    } label: {
+                        Image(systemName: media.starOn ? "star.fill" : "star")
+                            .font(.system(size: 14))
+                            .foregroundColor(media.starOn ? Theme.accent : .white.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    pendingDeleteMedia = media
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.55))
+                    Button {
+                        pendingDeleteMedia = media
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white.opacity(0.55))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             HStack(spacing: 6) {
@@ -479,21 +519,40 @@ struct SpotDetailView: View {
                 Spacer()
             }
 
-            editableRow(
-                key: "鱼种",
-                value: (media.species?.isEmpty == false) ? media.species! : "未填写",
-                empty: (media.species ?? "").isEmpty
-            ) {
-                route = .mediaSpecies(spot, media)
-            }
+            if media.isLocalOnly {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let p = media.localProgress, p < 1, (media.localNote ?? "").contains("上传") {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.15))
+                                Capsule().fill(Theme.primary.opacity(0.9))
+                                    .frame(width: max(2, geo.size.width * min(1, max(0, p))))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                    Text("这条素材还在你手机上，上传完成后会自动出现在其他设备上；现在就能看、能播。")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineSpacing(2)
+                }
+            } else {
+                editableRow(
+                    key: "鱼种",
+                    value: (media.species?.isEmpty == false) ? media.species! : "未填写",
+                    empty: (media.species ?? "").isEmpty
+                ) {
+                    route = .mediaSpecies(spot, media)
+                }
 
-            editableRow(
-                key: "备注",
-                value: (media.note?.isEmpty == false) ? media.note! : "未填写",
-                empty: (media.note ?? "").isEmpty,
-                multiline: true
-            ) {
-                route = .mediaNote(spot, media)
+                editableRow(
+                    key: "备注",
+                    value: (media.note?.isEmpty == false) ? media.note! : "未填写",
+                    empty: (media.note ?? "").isEmpty,
+                    multiline: true
+                ) {
+                    route = .mediaNote(spot, media)
+                }
             }
         }
         .padding(12)

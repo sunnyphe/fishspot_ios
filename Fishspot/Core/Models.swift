@@ -50,8 +50,26 @@ struct MediaItem: Codable, Identifiable, Equatable {
     /// 1 表示已软删除（本地只用于过滤，正常不会拿到）
     var is_deleted: Int? = 0
 
+    /// 还没上传完成的素材：本机队列里的原片路径（照片和视频都直接用原片）
+    var localPath: String? = nil
+    /// 本机生成的封面图（照片降采样 / 视频首帧），网格、缩略条、播放器占位都用它
+    var localPoster: String? = nil
+    /// 队列状态说明（「待上传 42%」「已上传，正在同步」）；非空表示服务端还没有这条素材
+    var localNote: String? = nil
+    /// 队列进度 0–1
+    var localProgress: Double? = nil
+
     var isVideo: Bool { kind == "video" }
     var starOn: Bool { (star ?? 0) == 1 }
+
+    /// 列表标识：本地待上传素材的 id 是 0，用 id 当 key 会让多条撞在一起
+    var key: String {
+        if let u = uuid, !u.isEmpty { return u }
+        return "id-\(id)"
+    }
+
+    /// 服务端还没有这条素材（还在队列里 / 刚传完等同步）
+    var isLocalOnly: Bool { localNote != nil }
 
     /// 服务端会把「没有的版本」返回成**空字符串**而不是 null
     /// （例如视频的 `thumb_key` 是 ""、图片的 `view_key` 偶尔是 ""）。
@@ -321,7 +339,11 @@ extension MediaItem {
             play_key: play_key,
             uuid: uuid,
             updatedTs: updatedTs,
-            is_deleted: is_deleted
+            is_deleted: is_deleted,
+            localPath: localPath,
+            localPoster: localPoster,
+            localNote: localNote,
+            localProgress: localProgress
         )
     }
 }

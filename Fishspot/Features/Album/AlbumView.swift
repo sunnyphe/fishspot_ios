@@ -325,7 +325,10 @@ struct SpotCard: View {
 
     private var cover: some View {
         ZStack(alignment: .topLeading) {
-            RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
+            // 最新一条素材若还只在手机里（还没上传完），封面读本机封面图，
+            // 这样「导入完立刻就能在相册里看到这张照片」
+            RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
+                        localPath: spot.items.first?.localPoster)
                 .matchedGeometryEffect(id: "cover-\(spot.key)", in: namespace)
 
             LinearGradient(

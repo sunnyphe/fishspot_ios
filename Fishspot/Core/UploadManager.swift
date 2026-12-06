@@ -28,6 +28,9 @@ final class UploadManager: ObservableObject {
 
     /// 一批任务排队跑完且有成功项时回调，用来刷新相册 + 提示
     var onBatchDone: ((Int) -> Void)?
+    /// 本机队列的素材有变化（入队、封面图生成好、上传完成）时回调：
+    /// 相册要立刻把「还在传的素材」显示出来，不能等下一次服务端同步
+    var onLocalChange: (() -> Void)?
 
     private let store = UploadStore.shared
     private var worker: Task<Void, Never>?
@@ -77,6 +80,11 @@ final class UploadManager: ObservableObject {
         tasks = loaded
         store.save(tasks, accountId: acc)
         store.vacuum(accountId: acc, keeping: tasks)
+        // 封面缓存跟着任务清单一起收敛，别让 Caches 里堆一堆没人用的图
+        LocalPreview.vacuum(keeping: Set(tasks.compactMap { $0.mediaUuid }))
+        // 上次没来得及生成封面的（例如刚导入就被杀掉），这次补上
+        for t in tasks where t.isPending { preparePoster(t.id) }
+        notifyLocalChange()
         if !pending.isEmpty { start() }
     }
 
@@ -129,7 +137,7 @@ final class UploadManager: ObservableObject {
                 ext: ext, size: pick.size, mime: pick.mime, isVideo: isVideo,
                 species: species, note: note, accountId: acc,
                 // 导入时已经按 GPS 在本地归好类；没定位的就留空，交给服务端按坐标处理
-                spotUuid: pick.spotUuid
+                spotUuid: pick.spotUuid, shotAt: pick.shotAt
             )
 
             if !Self.allowedExts.contains(ext) {
@@ -162,10 +170,84 @@ final class UploadManager: ObservableObject {
 
             tasks.append(task)
             ids.append(id)
+            if task.isPending { preparePoster(id) }
         }
         persist()
+        notifyLocalChange()
         start()
         return ids
+    }
+
+    // MARK: - 本机素材（上传完成前也要能看、能播）
+
+    /// 某个钓点里还没落到服务端的素材：相册与详情页立刻显示它们
+    func localMedia(forSpot uuid: String) -> [LocalTaskMedia] {
+        guard !uuid.isEmpty else { return [] }
+        return tasks.compactMap { t in
+            guard t.spotUuid == uuid, let mediaUuid = t.mediaUuid, !mediaUuid.isEmpty else { return nil }
+            // duplicate = 服务端早有同一条原片，它已经在那张相册里了，本地不该再重复显示
+            guard t.status != .duplicate, t.status != .failed else { return nil }
+            let file = store.payloadURL(t)
+            let exists = FileManager.default.fileExists(atPath: file.path)
+            return LocalTaskMedia(
+                uuid: mediaUuid,
+                isVideo: t.isVideo,
+                title: t.displayName,
+                shotAt: t.shotAt,
+                createdAt: t.createdAt,
+                fileURL: exists ? file : nil,
+                posterPath: LocalPreview.existingPoster(mediaUuid: mediaUuid),
+                status: t.status,
+                progress: t.progress
+            )
+        }
+    }
+
+    /// 某条素材在队列里的原片（只在本机文件确实存在时返回）
+    func localFileURL(forMedia uuid: String) -> URL? {
+        guard let t = tasks.first(where: { $0.mediaUuid == uuid }) else { return nil }
+        let url = store.payloadURL(t)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 某条素材的队列状态文案；服务端已有该素材时返回 nil。
+    /// `includeFinished` 只给「本地独有、服务端还没这条」的素材用：
+    /// 它刚传完但增量还没拉下来，得说明「已上传，正在同步」，不能当成还在排队。
+    func localNote(forMedia uuid: String, includeFinished: Bool = false) -> (text: String, progress: Double)? {
+        guard let t = tasks.first(where: { $0.mediaUuid == uuid }),
+              t.status != .duplicate, t.status != .failed else { return nil }
+        switch t.status {
+        case .queued:
+            return ("排队等待上传", 0)
+        case .uploading:
+            return ("正在上传 \(Int((t.progress * 100).rounded()))%", t.progress)
+        case .waiting:
+            return ("待续传（回到 App 自动继续）", t.progress)
+        case .processing:
+            return ("服务器正在处理", max(t.progress, 0.98))
+        case .ok:
+            return includeFinished ? ("已上传，正在同步", 1) : nil
+        default:
+            return nil
+        }
+    }
+
+    /// 生成封面图：照片降采样、视频抽首帧。做完通知界面刷新，
+    /// 这样「刚才还是一块灰格子」的相册封面会在一两秒内自己长出图。
+    private func preparePoster(_ id: String) {
+        guard let t = tasks.first(where: { $0.id == id }),
+              let mediaUuid = t.mediaUuid, !mediaUuid.isEmpty else { return }
+        let isVideo = t.isVideo
+        let url = store.payloadURL(t)
+        Task { [weak self] in
+            guard await LocalPreview.makePoster(mediaUuid: mediaUuid, fileURL: url, isVideo: isVideo) != nil
+            else { return }
+            self?.notifyLocalChange()
+        }
+    }
+
+    private func notifyLocalChange() {
+        onLocalChange?()
     }
 
     /// 某个钓点里还在排队的素材数：导入即建点后，相册卡片要显示「N 项待上传」
@@ -189,14 +271,19 @@ final class UploadManager: ObservableObject {
     func cancel(_ id: String) {
         guard let t = tasks.first(where: { $0.id == id }) else { return }
         store.removePayload(t)
+        if let mediaUuid = t.mediaUuid {
+            LocalPreview.removePoster(mediaUuid: mediaUuid)
+        }
         tasks.removeAll { $0.id == id }
         persist()
+        notifyLocalChange()
     }
 
     func clearFinished() {
         guard tasks.contains(where: { $0.isFinished }) else { return }
         tasks.removeAll { $0.isFinished }
         persist()
+        notifyLocalChange()
     }
 
     // MARK: - 队列
@@ -518,6 +605,8 @@ final class UploadManager: ObservableObject {
         if let t = tasks.first(where: { $0.id == id }) { store.removePayload(t) }
         if finishedOK { batchOK += 1 }
         persist()
+        // 状态变了：相册里这条素材的「待上传 xx%」要立刻更新
+        notifyLocalChange()
         // 服务端已经落库：立刻拉一次增量，本地「刚建的钓点 + 新素材」马上对齐
         if finishedOK || (result?.duplicate == true) {
             SyncService.shared.noteUploaded(spotUuid: result?.spotUuid ?? "", mediaUuid: result?.mediaUuid ?? "")

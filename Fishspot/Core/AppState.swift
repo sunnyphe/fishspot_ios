@@ -45,6 +45,20 @@ final class AppState: ObservableObject {
                 self.showToast("上传完成 \(ok) 项")
             }
         }
+        // 本机队列一有变化（入队 / 封面图生成好 / 上传完成）就重算派生结果：
+        // 相册和详情页要立刻显示刚导入的素材，不能等服务端同步
+        UploadManager.shared.onLocalChange = { [weak self] in
+            Task { @MainActor in self?.refreshLocalMedia() }
+        }
+        SyncService.shared.onSpotsChanged = { [weak self] in
+            Task { @MainActor in self?.applySyncResult() }
+        }
+    }
+
+    /// 本地队列变化后刷新界面（不联网）
+    func refreshLocalMedia() {
+        SyncService.shared.refreshLocalMedia()
+        applySyncResult()
     }
 
     var versionText: String {

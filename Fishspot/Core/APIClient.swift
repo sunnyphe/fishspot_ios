@@ -330,6 +330,23 @@ final class APIClient {
         return try decode(try await send(req))
     }
 
+    // MARK: - 逆地理（钓点地名）
+
+    /// `/api/geo/reverse` → 钓点基名（区 + 街道）与完整地址。
+    ///
+    /// 单次尝试 + 短超时：这是「导入素材时给相册起名」用的，拿不到就退回日期名，
+    /// 绝不能把导入流程挂在这里（默认 3 次重试在弱网下会拖十几秒）。
+    func placeInfo(lat: Double, lng: Double, timeout: TimeInterval = 4) async throws -> PlaceInfo {
+        var comps = URLComponents(url: url("/api/geo/reverse"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "lat", value: String(lat)),
+                             URLQueryItem(name: "lng", value: String(lng))]
+        guard let u = comps?.url else { throw APIError.network("地址错误") }
+        var req = URLRequest(url: u)
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        return try decode(try await send(req, attempts: 1))
+    }
+
     // MARK: - 分片上传 / 断点续传
 
     /// 打开一个上传会话。服务端按 4MB 切片，返回 `received`（已收到的分片序号）。
