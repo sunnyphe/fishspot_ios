@@ -53,18 +53,39 @@ enum SpotRules {
 
 /// 鱼种的输入与展示规则：一个鱼种就是一条干净的名字，带不进任何标点。
 ///
-/// 服务端 `join_species()` 会用同一组分隔符再拆一遍（`、,，/;；空白`），
-/// 所以这里多拆一次也不会与库里的写法打架。
+/// 「标点」按 Unicode 类别判：顿号、逗号、分号、斜杠、括号（全角半角）、引号
+/// （全角半角、单双）、书名号、问号感叹号、波浪号……一律去掉，
+/// 所以「鲫鱼(小)」「"翘嘴"」存进去就是「鲫鱼小」「翘嘴」。
+/// 服务端 `split_species()` 用同一套规则再拆一遍，两边写进库里的写法一致。
 enum SpeciesRules {
-    /// 分隔符：顿号、中英文逗号、分号、斜杠、竖线、全角空格与常规空白
+    /// 分隔符：顿号、中英文逗号、分号、斜杠、竖线、空白，
+    /// 以及**引号与书名号**——它们本身就是「把词括起来」的符号，
+    /// `鲫鱼(小)"翘嘴"` 这种连着写的情况按它断开才不会粘成一个名字。
+    /// 括号不算分隔符：「鲫鱼(小)」应得到「鲫鱼小」，不是「鲫鱼」+「小」。
     private static let separators =
-        CharacterSet(charactersIn: "、,，;；/|｜　 \n\t\r")
+        CharacterSet(charactersIn: "、,，;；/|｜　 \n\t\r\"'“”‘’「」『』《》〈〉")
 
-    /// 「鲫鱼、鲤鱼」→ ["鲫鱼","鲤鱼"]
+    /// 要丢掉的字符：Unicode 的标点类 + 符号类（含全角括号、引号、书名号、★、° 等）
+    private static let dropSet: CharacterSet = {
+        var s = CharacterSet.punctuationCharacters
+        s.formUnion(.symbols)
+        return s
+    }()
+
+    /// 去掉名字里的所有标点与符号，留下汉字、字母、数字
+    static func clean(_ raw: String) -> String {
+        var out = String.UnicodeScalarView()
+        for sc in raw.unicodeScalars where !dropSet.contains(sc) {
+            out.append(sc)
+        }
+        return String(out).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 「鲫鱼、鲤鱼」→ ["鲫鱼","鲤鱼"]；「鲫鱼(小)」→ ["鲫鱼小"]
     static func split(_ text: String?) -> [String] {
         guard let text = text, !text.isEmpty else { return [] }
         return text.components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { clean($0) }
             .filter { !$0.isEmpty }
     }
 

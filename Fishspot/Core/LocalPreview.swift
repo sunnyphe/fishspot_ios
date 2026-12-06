@@ -2,14 +2,23 @@ import AVFoundation
 import ImageIO
 import UIKit
 
-/// 上传完成前，素材还只在本机队列里。为了让详情页「导入完就能看、能播」，
-/// 需要两样东西：
+/// 本机展示版缓存：**只存压缩后的兼容版**，原图 / 原片始终以服务器为准。
 ///
-/// 1. **原文件路径**：照片和视频都直接读队列里的原片，所以视频不转码也能立刻播；
-/// 2. **一张封面图**：照片按 1600px 降采样、视频取第 0.3 秒首帧，存到 Caches，
-///    给相册封面、缩略条和播放器的占位用（原片动辄几 MB，不能直接往网格里塞）。
+/// - 照片：`<uuid>.jpg`，长边 1600px。相册封面、缩略图条、详情页展示都用这一张，
+///   所以「导入完立刻能看到」，之后也不必再下载 1920 的浏览版。
+/// - 视频：`v-<uuid>.mp4`，服务端转码好的 720p H.264（`play_key`）下载到本地。
+///   详情页播的是这个文件，不走网络、不用等缓冲。
+/// - 原图：**不落盘**。用户点「原图」时才按需从服务器取（照片走 URLSession，
+///   视频走 AVPlayer 流式），退出详情页自然释放，不占长期空间。
+///
+/// 缓存目录整体有上限（`quotaBytes`），超了按「最久没用」先删：
+/// 手机空间有限，宁可下次重新下 720p，也不要把用户相册塞满。
 enum LocalPreview {
     private static let maxPixel: CGFloat = 1600
+    /// 整个缓存目录的上限：超了按最久没用先淘汰
+    private static let quotaBytes: Int64 = 512 * 1024 * 1024
+
+    // MARK: - 目录
 
     private static var cacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -23,6 +32,12 @@ enum LocalPreview {
         cacheDir.appendingPathComponent("\(mediaUuid).jpg")
     }
 
+    private static func videoURL(mediaUuid: String) -> URL {
+        cacheDir.appendingPathComponent("v-\(mediaUuid).mp4")
+    }
+
+    // MARK: - 封面 / 照片压缩版
+
     /// 已经在缓存里的封面（同步查询，界面渲染时用）
     static func existingPoster(mediaUuid: String) -> String? {
         guard !mediaUuid.isEmpty else { return nil }
@@ -30,7 +45,7 @@ enum LocalPreview {
         return FileManager.default.fileExists(atPath: path) ? path : nil
     }
 
-    /// 生成封面；已有就直接返回，失败返回 nil（界面会退化成占位块）
+    /// 生成封面（也就是照片的压缩展示版）；已有就直接返回，失败返回 nil
     @discardableResult
     static func makePoster(mediaUuid: String, fileURL: URL, isVideo: Bool) async -> String? {
         guard !mediaUuid.isEmpty, FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
@@ -47,20 +62,128 @@ enum LocalPreview {
         return dst.path
     }
 
-    /// 队列里的任务被删掉/上传完成后，封面缓存也跟着清
+    /// 队列里的任务被删掉 / 用户删了素材时，封面也跟着清
     static func removePoster(mediaUuid: String) {
         guard !mediaUuid.isEmpty else { return }
         try? FileManager.default.removeItem(at: posterURL(mediaUuid: mediaUuid))
+        dropVideoPreview(mediaUuid: mediaUuid)
     }
 
-    /// 清掉没有任何任务引用的封面文件（崩溃、手动删任务后可能留下）
-    static func vacuum(keeping mediaUuids: Set<String>) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path)) ?? []
-        for name in names where name.hasSuffix(".jpg") {
-            let uuid = String(name.dropLast(4))
-            if !mediaUuids.contains(uuid) {
-                try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent(name))
-            }
+    // MARK: - 视频的本地兼容版（720p）
+
+    /// 本地已下载的 720p 视频（同步查询）
+    static func videoPreviewURL(mediaUuid: String) -> URL? {
+        guard !mediaUuid.isEmpty else { return nil }
+        let url = videoURL(mediaUuid: mediaUuid)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    @discardableResult
+    static func saveVideoPreview(mediaUuid: String, data: Data) -> URL? {
+        guard !mediaUuid.isEmpty, data.count > 1024 else { return nil }
+        let dst = videoURL(mediaUuid: mediaUuid)
+        do {
+            try data.write(to: dst, options: .atomic)
+            return dst
+        } catch {
+            return nil
+        }
+    }
+
+    /// 把下载到临时目录的文件搬到缓存目录（大视频走这条，不经过内存）
+    @discardableResult
+    static func installVideoPreview(mediaUuid: String, tempURL: URL) -> URL? {
+        guard !mediaUuid.isEmpty else { return nil }
+        let fm = FileManager.default
+        let attrs = try? fm.attributesOfItem(atPath: tempURL.path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 1024 else {
+            try? fm.removeItem(at: tempURL)
+            return nil
+        }
+        let dst = videoURL(mediaUuid: mediaUuid)
+        try? fm.removeItem(at: dst)
+        do {
+            try fm.moveItem(at: tempURL, to: dst)
+            return dst
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            return nil
+        }
+    }
+
+    static func dropVideoPreview(mediaUuid: String) {
+        guard !mediaUuid.isEmpty else { return }
+        try? FileManager.default.removeItem(at: videoURL(mediaUuid: mediaUuid))
+    }
+
+    // MARK: - 并发去重
+
+    private static let lock = NSLock()
+    private static var inFlight: Set<String> = []
+
+    /// 下载某条视频的 720p 版本到本地；已有或正在下就返回 nil（拿到 1 的调用方负责后续）
+    static func ensureVideoPreview(mediaUuid: String, remotePath: String?) async -> URL? {
+        guard !mediaUuid.isEmpty else { return nil }
+        if let hit = videoPreviewURL(mediaUuid: mediaUuid) { return hit }
+        guard let remotePath, !remotePath.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+
+        lock.lock()
+        if inFlight.contains(mediaUuid) {
+            lock.unlock()
+            return nil
+        }
+        inFlight.insert(mediaUuid)
+        lock.unlock()
+        defer {
+            lock.lock()
+            inFlight.remove(mediaUuid)
+            lock.unlock()
+        }
+
+        do {
+            let tmp = try await APIClient.shared.mediaDownload(path: remotePath)
+            return installVideoPreview(mediaUuid: mediaUuid, tempURL: tmp)
+        } catch {
+            return nil
+        }
+    }
+
+    /// 进详情页时把这一处的视频先拉到本地，用户滑到哪条都能立刻播。
+    /// 串行 + 低优先级：不跟正在播放的那条抢带宽。
+    static func prefetchVideos(_ jobs: [(uuid: String, path: String?)], skipping: String? = nil) async {
+        for job in jobs {
+            if Task.isCancelled { return }
+            guard job.uuid != skipping, !job.uuid.isEmpty else { continue }
+            if videoPreviewURL(mediaUuid: job.uuid) != nil { continue }
+            _ = await ensureVideoPreview(mediaUuid: job.uuid, remotePath: job.path)
+        }
+    }
+
+    // MARK: - 空间回收
+
+    /// 超过上限就按「最久没访问」删，直到回到上限以内（启动时跑一次即可）
+    static func enforceQuota() {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let items = try? fm.contentsOfDirectory(at: cacheDir,
+                                                     includingPropertiesForKeys: keys,
+                                                     options: [.skipsHiddenFiles]) else { return }
+
+        var files: [(url: URL, size: Int64, used: Date)] = []
+        var total: Int64 = 0
+        for url in items {
+            guard let v = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            let size = Int64(v.fileSize ?? 0)
+            total += size
+            files.append((url, size, v.contentModificationDate ?? .distantPast))
+        }
+        guard total > quotaBytes else { return }
+
+        for f in files.sorted(by: { $0.used < $1.used }) {
+            if total <= quotaBytes { break }
+            try? fm.removeItem(at: f.url)
+            total -= f.size
         }
     }
 

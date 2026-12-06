@@ -162,6 +162,30 @@ final class APIClient {
         throw lastError
     }
 
+    /// 把素材下载到临时文件：视频动辄几十 MB，整段读进内存会顶到内存上限
+    func mediaDownload(path: String) async throws -> URL {
+        var lastError: Error = APIError.network("素材加载失败")
+        for _ in 0..<2 {
+            guard let url = mediaURL(path) else { throw APIError.server("素材地址无效") }
+            do {
+                let (tmp, response) = try await mediaSession.download(from: url)
+                guard let http = response as? HTTPURLResponse else { return tmp }
+                if http.statusCode == 200 { return tmp }
+                if http.statusCode == 403 || http.statusCode == 401 {
+                    // 签名过期：续签后再来一次
+                    lastError = APIError.server("链接已过期，请重试")
+                    _ = await refreshMediaToken()
+                    continue
+                }
+                lastError = APIError.server("素材下载失败（\(http.statusCode)）")
+            } catch {
+                lastError = APIError.network("网络错误：\(error.localizedDescription)")
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+        throw lastError
+    }
+
     // MARK: - 基础请求
 
     /// - Parameter attempts: 默认只有 GET 会重试；POST/PATCH/DELETE 保持一次，

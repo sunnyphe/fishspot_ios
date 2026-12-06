@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -22,12 +23,19 @@ struct RemoteImage: View {
     let path: String?
     var contentMode: ContentMode = .fill
     var localPath: String? = nil
+    /// 解码上限（长边像素）。看「原图」时给 2400：既保留细节，也不会因为
+    /// 一张 50MP 的 JPEG 直接吃掉几百 MB 内存被系统杀掉
+    var maxPixel: CGFloat? = nil
 
     @State private var image: UIImage?
     @State private var errorText: String?
     @State private var attempt = 0
 
-    private var cacheKey: String { path ?? localPath ?? "" }
+    private var cacheKey: String {
+        let base = path ?? localPath ?? ""
+        guard let maxPixel = maxPixel else { return base }
+        return base + "|\(Int(maxPixel))"
+    }
 
     var body: some View {
         ZStack {
@@ -60,15 +68,16 @@ struct RemoteImage: View {
 
     private func load() async {
         // 本机封面优先：上传完成前素材只在手机上
+        let localKey = localPath.map { "local:\($0)|\(maxPixel.map { Int($0) } ?? 0)" } ?? ""
         if let local = localPath, !local.isEmpty,
-           let cached = ImageCache.shared.image(for: "local:" + local) {
+           let cached = ImageCache.shared.image(for: localKey) {
             image = cached
             errorText = nil
             return
         }
         if let local = localPath, !local.isEmpty, FileManager.default.fileExists(atPath: local) {
-            if let img = UIImage(contentsOfFile: local) {
-                ImageCache.shared.store(img, for: "local:" + local)
+            if let img = decode(fileURL: URL(fileURLWithPath: local)) {
+                ImageCache.shared.store(img, for: localKey)
                 image = img
                 errorText = nil
                 return
@@ -88,7 +97,7 @@ struct RemoteImage: View {
         errorText = nil
         do {
             let data = try await APIClient.shared.mediaData(path: path)
-            if let img = UIImage(data: data) {
+            if let img = decode(data: data) {
                 ImageCache.shared.store(img, for: cacheKey)
                 image = img
                 errorText = nil
@@ -98,5 +107,27 @@ struct RemoteImage: View {
         } catch {
             errorText = "\(error.localizedDescription)\n点此重试"
         }
+    }
+
+    private func decode(data: Data) -> UIImage? {
+        guard let maxPixel = maxPixel else { return UIImage(data: data) }
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return thumbnail(src, maxPixel: maxPixel)
+    }
+
+    private func decode(fileURL: URL) -> UIImage? {
+        guard let maxPixel = maxPixel else { return UIImage(contentsOfFile: fileURL.path) }
+        guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+        return thumbnail(src, maxPixel: maxPixel)
+    }
+
+    private func thumbnail(_ src: CGImageSource, maxPixel: CGFloat) -> UIImage? {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }

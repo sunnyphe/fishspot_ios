@@ -29,9 +29,11 @@ struct SpotMapSurface: UIViewRepresentable {
     let spots: [Spot]
     let selectedID: Int?
     let mapType: MKMapType
-    /// 需要居中到某个坐标（从详情页「在地图中查看」或点列表项过来）
+    /// 需要居中到某个坐标（从详情页「在地图中查看」、点列表项、或「定位到我」）
     let focus: CLLocationCoordinate2D?
     let focusToken: Int
+    /// 居中时铺开的范围（米）：看钓点用 12km，定位到自己用 4km
+    var focusSpan: CLLocationDistance = 12000
     let onSelect: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -44,6 +46,8 @@ struct SpotMapSurface: UIViewRepresentable {
         mv.showsScale = false
         mv.isRotateEnabled = false
         mv.isPitchEnabled = false
+        // 授权之后地图上会多一个蓝点，配合右下角「定位到我」用
+        mv.showsUserLocation = true
         mv.pointOfInterestFilter = .excludingAll
         return mv
     }
@@ -71,7 +75,7 @@ struct SpotMapSurface: UIViewRepresentable {
             context.coordinator.lastFocusToken = focusToken
             context.coordinator.didCenter = true
             mv.setRegion(
-                MKCoordinateRegion(center: f, latitudinalMeters: 12000, longitudinalMeters: 12000),
+                MKCoordinateRegion(center: f, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
                 animated: true
             )
         }

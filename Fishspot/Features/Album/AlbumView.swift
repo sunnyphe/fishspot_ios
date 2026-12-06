@@ -220,8 +220,6 @@ struct SpotCard: View {
     let listMode: Bool
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
-    /// 本地刚建的钓点里还排着队上传的素材，要在封面上看得见
-    @ObservedObject private var uploads = UploadManager.shared
 
     var body: some View {
         if listMode { listBody } else { gridBody }
@@ -334,8 +332,6 @@ struct SpotCard: View {
         .shadow(color: Theme.ink.opacity(0.07), radius: 7, x: 0, y: 3)
     }
 
-    private var waitingUploads: Int { uploads.pendingCount(forSpot: spot.uuid ?? "") }
-
     private var cover: some View {
         ZStack(alignment: .topLeading) {
             // 最新一条素材若还只在手机里（还没上传完），封面读本机封面图，
@@ -372,19 +368,6 @@ struct SpotCard: View {
                             .foregroundColor(.white.opacity(0.92))
                     }
                     Spacer()
-                    if waitingUploads > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.up.circle")
-                                .font(.system(size: 9.5))
-                            Text("待传 \(waitingUploads)")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Theme.primary.opacity(0.92))
-                        .clipShape(Capsule())
-                    }
                     HStack(spacing: 3) {
                         Image(systemName: "photo")
                             .font(.system(size: 9.5))

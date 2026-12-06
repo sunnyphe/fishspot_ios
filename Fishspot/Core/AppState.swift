@@ -332,6 +332,10 @@ final class AppState: ObservableObject {
 
     func deleteSpot(_ spot: Spot) async {
         guard let uuid = spot.uuid, !uuid.isEmpty else { showToast("这条数据还没同步好"); return }
+        // 相册删了，本机那几张压缩版也没用了
+        for m in spot.items {
+            if let u = m.uuid, !u.isEmpty { LocalPreview.removePoster(mediaUuid: u) }
+        }
         _ = SyncService.shared.localDeleteSpot(uuid: uuid)
         if openedSpot?.uuid == uuid { openedSpot = nil }
         applySyncResult()
@@ -407,6 +411,7 @@ final class AppState: ObservableObject {
     @discardableResult
     func removeMedia(_ media: MediaItem, from spot: Spot) async -> Bool {
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return false }
+        LocalPreview.removePoster(mediaUuid: uuid)
         _ = SyncService.shared.localDeleteMedia(uuid: uuid)
         applySyncResult()
         let gone = !spots.contains { $0.uuid == spot.uuid }

@@ -80,8 +80,8 @@ final class UploadManager: ObservableObject {
         tasks = loaded
         store.save(tasks, accountId: acc)
         store.vacuum(accountId: acc, keeping: tasks)
-        // 封面缓存跟着任务清单一起收敛，别让 Caches 里堆一堆没人用的图
-        LocalPreview.vacuum(keeping: Set(tasks.compactMap { $0.mediaUuid }))
+        // 本机缓存只留压缩版：超了按最久没用删（封面/720p 都在这一个目录里）
+        Task.detached(priority: .utility) { LocalPreview.enforceQuota() }
         // 上次没来得及生成封面的（例如刚导入就被杀掉），这次补上
         for t in tasks where t.isPending { preparePoster(t.id) }
         notifyLocalChange()

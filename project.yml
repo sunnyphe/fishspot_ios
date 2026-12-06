@@ -7,8 +7,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.6.2"
-    CURRENT_PROJECT_VERSION: "52"
+    MARKETING_VERSION: "1.7.0"
+    CURRENT_PROJECT_VERSION: "60"
     SWIFT_VERSION: "5.0"
 targets:
   Fishspot:

@@ -1,5 +1,6 @@
 import MapKit
 import SwiftUI
+import UIKit
 
 struct SpotsMapView: View {
     let namespace: Namespace.ID
@@ -12,7 +13,12 @@ struct SpotsMapView: View {
     /// 让地图居中：token 变化才触发，避免每次重绘都重置视野
     @State private var focusCoordinate: CLLocationCoordinate2D?
     @State private var focusToken = 0
+    /// 居中时铺开的范围：看钓点 12km，定位到自己 4km
+    @State private var focusSpan: CLLocationDistance = 12000
     @State private var showMapAppChoice = false
+    /// 定位到我（只有用户点按钮才请求权限）
+    @ObservedObject private var locator = UserLocation.shared
+    @State private var showLocationAlert = false
 
     private var pinned: [Spot] {
         app.filteredSpots.filter { $0.coordinate != nil }
@@ -29,7 +35,8 @@ struct SpotsMapView: View {
                 selectedID: selected?.id,
                 mapType: satellite ? .hybrid : .standard,
                 focus: focusCoordinate,
-                focusToken: focusToken
+                focusToken: focusToken,
+                focusSpan: focusSpan
             ) { id in
                 guard let spot = pinned.first(where: { $0.id == id }) else { return }
                 withAnimation(.easeOut(duration: 0.18)) { selected = spot }
@@ -45,6 +52,16 @@ struct SpotsMapView: View {
                 .padding(.top, 8)
 
                 Spacer(minLength: 0)
+
+                // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
+                if app.openedSpot == nil {
+                    HStack {
+                        Spacer()
+                        locateButton
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                }
 
                 if app.openedSpot == nil {
                     if let spot = selected, !listOpen {
@@ -64,8 +81,69 @@ struct SpotsMapView: View {
             }
             Button("取消", role: .cancel) {}
         }
+        .alert("定位没打开", isPresented: $showLocationAlert) {
+            Button("去设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("小包钓点只在地图页定位到你附近。请在「设置 → 隐私与安全性 → 定位服务」里允许小包钓点使用定位。")
+        }
         .onAppear { applyFocusIfNeeded() }
         .onChange(of: app.focusSpotID) { _ in applyFocusIfNeeded() }
+        .onChange(of: locator.fixToken) { _ in
+            if let c = locator.coordinate { center(on: c) }
+        }
+    }
+
+    // MARK: - 定位到我
+
+    private var locateButton: some View {
+        Button {
+            locateMe()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 42, height: 42)
+                    .shadow(color: Theme.ink.opacity(0.18), radius: 8, x: 0, y: 3)
+                if locator.locating {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                } else {
+                    Image(systemName: locator.denied ? "location.slash" : "location.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(locator.denied ? Theme.ink2 : Theme.primaryDark)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("定位到我的位置")
+    }
+
+    private func locateMe() {
+        if locator.denied {
+            showLocationAlert = true
+            return
+        }
+        if let c = locator.coordinate {
+            center(on: c)
+        } else {
+            locator.request()
+        }
+    }
+
+    /// 把视野移到某个坐标；顺手收掉旧的选中卡片与列表，免得挡住地图
+    private func center(on coordinate: CLLocationCoordinate2D) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            selected = nil
+            listOpen = false
+        }
+        focusSpan = 4000
+        focusCoordinate = coordinate
+        focusToken += 1
     }
 
     /// 详情页点「在地图中查看」时，选中并居中该钓点
@@ -73,6 +151,7 @@ struct SpotsMapView: View {
         guard let id = app.focusSpotID, let spot = app.spots.first(where: { $0.id == id }) else { return }
         selected = spot
         if let c = spot.coordinate {
+            focusSpan = 12000
             focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
             focusToken += 1
         }

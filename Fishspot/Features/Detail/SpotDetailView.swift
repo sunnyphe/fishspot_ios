@@ -17,6 +17,8 @@ struct SpotDetailView: View {
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
     @State private var showMapAppChoice = false
+    /// 当前这条素材是不是在展示「原图」（本机压缩版 → 服务器原片）
+    @State private var showOriginal = false
 
     private var medias: [MediaItem] { spot.items }
     private var current: MediaItem? {
@@ -74,9 +76,15 @@ struct SpotDetailView: View {
             await APIClient.shared.ensureFreshMediaToken()
             await app.refreshSpot(spot.id)
             if index >= medias.count { index = 0 }
+            prefetchLocalVideos()
         }
         .onChange(of: medias.count) { n in
             if index >= n { index = max(0, n - 1) }
+        }
+        .onChange(of: index) { _ in
+            // 换一张素材就回到压缩版：原图是「这一次看」的选择，不该带到下一条
+            showOriginal = false
+            prefetchLocalVideos()
         }
     }
 
@@ -100,10 +108,6 @@ struct SpotDetailView: View {
                 Text(spot.name)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
-                    .lineLimit(1)
-                Text(metaLine)
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.55))
                     .lineLimit(1)
             }
 
@@ -169,11 +173,6 @@ struct SpotDetailView: View {
         .padding(.bottom, 10)
     }
 
-    private var metaLine: String {
-        let kind = spot.hasVideoFlag ? "含视频" : "照片"
-        return "\(spot.count) 项 · \(kind)" + (spot.place.map { " · \($0)" } ?? "")
-    }
-
     // MARK: - 主图
 
     @ViewBuilder
@@ -229,22 +228,17 @@ struct SpotDetailView: View {
         ZStack {
             TabView(selection: $index) {
                 ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
-                    page(pair.element)
+                    page(pair.element, isCurrent: pair.offset == index)
                         .tag(pair.offset)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
 
-            HStack {
-                if index > 0 { arrow("chevron.left") { index -= 1 } }
-                Spacer()
-                if index < medias.count - 1 { arrow("chevron.right") { index += 1 } }
-            }
-            .padding(.horizontal, 8)
-
+            // 底部只留两样：左边「原图」，右边页码。左右切换靠滑动，不再放箭头
             VStack {
                 Spacer()
-                HStack {
+                HStack(alignment: .center) {
+                    originalControl
                     Spacer()
                     Text("\(index + 1) / \(medias.count)")
                         .font(.system(size: 10.5, weight: .medium))
@@ -253,37 +247,87 @@ struct SpotDetailView: View {
                         .padding(.vertical, 3)
                         .background(Color.black.opacity(0.42))
                         .clipShape(Capsule())
-                        .padding(.trailing, 10)
-                        .padding(.bottom, 8)
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
             }
         }
     }
 
-    private func arrow(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .bold))
+    /// 左下角「原图」：本地只有 720p / 1600px 的压缩版，点它才去服务器取原片。
+    /// 已经在看原图时按约定不再给按钮，只留一个标记。
+    @ViewBuilder
+    private var originalControl: some View {
+        if let m = current {
+            if showOriginal {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 9.5))
+                    Text("原图")
+                        .font(.system(size: 11, weight: .semibold))
+                }
                 .foregroundColor(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.black.opacity(0.34))
-                .clipShape(Circle())
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.42))
+                .clipShape(Capsule())
+            } else if canShowOriginal(m) {
+                Button {
+                    showOriginal = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 10))
+                        Text("原图")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.42))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    /// 有没有「更原」的版本可看。
+    /// 只在「当前展示的是压缩版」时才算：已经播/看的就是原片时（服务端还没出转码版、
+    /// 或素材还在上传队列里），按约定不再给按钮。
+    private func canShowOriginal(_ media: MediaItem) -> Bool {
+        let hasOriginal = media.storage_key?.isEmpty == false || localFileURL(media) != nil
+        guard hasOriginal else { return false }
+
+        if media.isVideo {
+            // 有 720p 转码版才谈得上「看原片」；没有就是拿原片在播了
+            return media.play_key?.isEmpty == false
+        }
+        // 照片：服务端有 1920 浏览版 / 640 缩略图，或者本机有 1600 压缩版
+        let serverCompressed = media.view_key?.isEmpty == false
+            || media.thumb_key?.isEmpty == false
+            || media.poster_key?.isEmpty == false
+        let localCompressed = media.localPoster?.isEmpty == false && localFileURL(media) != nil
+        return serverCompressed || localCompressed
     }
 
     @ViewBuilder
-    private func page(_ media: MediaItem) -> some View {
+    private func page(_ media: MediaItem, isCurrent: Bool) -> some View {
         ZStack {
             Color.black
 
             if media.isVideo {
-                // 排队中的视频直接播本机原片；上传完成后队列文件已删，自动落到远程地址
-                VideoSurface(path: media.viewPath,
+                VideoSurface(path: showOriginal ? media.storage_key : media.viewPath,
                              poster: media.thumbPath,
-                             localURL: localFileURL(media),
-                             posterLocal: media.localPoster)
-            } else if media.viewPath != nil || media.localPoster != nil {
+                             localURL: videoLocalURL(media),
+                             posterLocal: media.localPoster,
+                             isActive: isCurrent)
+            } else if showOriginal && (media.storage_key?.isEmpty == false || media.localPath?.isEmpty == false) {
+                // 原图：服务器那份 / 队列里那份都是原片，只这一次展示，不落缓存。
+                // 解码上限 2400px：屏幕上本来也看不出更多细节，但内存差了几百 MB
+                RemoteImage(path: media.storage_key, contentMode: .fit,
+                            localPath: media.localPath, maxPixel: 2400)
+            } else if media.viewPath != nil || media.localPoster != nil || media.localPath != nil {
                 // 不要在这一页再声明 matchedGeometryEffect：相册卡片是几何动画的源，
                 // 详情页这份一旦挂上，首图会被源卡片的尺寸/位置粘住（实测首图偏移、
                 // 被裁掉一截），其它页都正常。整页用 transition(.opacity) 淡入即可。
@@ -293,6 +337,26 @@ struct SpotDetailView: View {
             }
         }
         .clipped()
+    }
+
+    /// 视频播放用的本机文件：压缩版（720p）优先；还没上传完就用队列里的原片
+    private func videoLocalURL(_ media: MediaItem) -> URL? {
+        if !showOriginal,
+           let preview = LocalPreview.videoPreviewURL(mediaUuid: media.uuid ?? "") {
+            return preview
+        }
+        return localFileURL(media)
+    }
+
+    /// 进详情页就把这一处的视频 720p 拉到本地（跳过正在看的那条，它在边下边播）
+    private func prefetchLocalVideos() {
+        let jobs = medias.filter { $0.isVideo }
+            .map { (uuid: $0.uuid ?? "", path: $0.play_key) }
+        guard !jobs.isEmpty else { return }
+        let skip = current?.uuid
+        Task.detached(priority: .utility) {
+            await LocalPreview.prefetchVideos(jobs, skipping: skip)
+        }
     }
 
     /// 只在本机文件确实存在时才返回：上传完成后队列会删掉原片，这时得走远程
@@ -403,7 +467,7 @@ struct SpotDetailView: View {
 
             editableRow(
                 key: "鱼种",
-                value: spot.speciesList.isEmpty ? "未填写" : SpeciesRules.line(spot.speciesList),
+                value: SpeciesRules.line(spot.speciesList),
                 empty: spot.speciesList.isEmpty
             ) {
                 route = .spotSpecies(spot)
@@ -411,7 +475,7 @@ struct SpotDetailView: View {
 
             editableRow(
                 key: "备注",
-                value: (spot.note?.isEmpty == false) ? spot.note! : "未填写",
+                value: spot.note ?? "",
                 empty: (spot.note ?? "").isEmpty,
                 multiline: true
             ) {
@@ -493,7 +557,7 @@ struct SpotDetailView: View {
             if !media.isLocalOnly {
                 editableRow(
                     key: "鱼种",
-                    value: (media.species?.isEmpty == false) ? media.species! : "未填写",
+                    value: media.species.map { SpeciesRules.line(SpeciesRules.split($0)) } ?? "",
                     empty: (media.species ?? "").isEmpty
                 ) {
                     route = .mediaSpecies(spot, media)
@@ -501,7 +565,7 @@ struct SpotDetailView: View {
 
                 editableRow(
                     key: "备注",
-                    value: (media.note?.isEmpty == false) ? media.note! : "未填写",
+                    value: media.note ?? "",
                     empty: (media.note ?? "").isEmpty,
                     multiline: true
                 ) {
@@ -522,11 +586,14 @@ struct SpotDetailView: View {
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.45))
                     .frame(width: 42, alignment: .leading)
-                Text(value)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(empty ? .white.opacity(0.35) : .white.opacity(0.9))
-                    .lineLimit(multiline ? 3 : 1)
-                    .multilineTextAlignment(.leading)
+                // 没填就什么都不写：不摆「未填写」这种占位字，留白反而更清楚
+                if !empty {
+                    Text(value)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineLimit(multiline ? 3 : 1)
+                        .multilineTextAlignment(.leading)
+                }
                 Spacer(minLength: 4)
                 Image(systemName: "plus.circle")
                     .font(.system(size: 12))

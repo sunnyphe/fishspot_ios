@@ -160,12 +160,22 @@ struct SpeciesPicker: View {
     private var library: [SpeciesItem] { filtered.filter { !$0.isUsed } }
 
     private var filtered: [SpeciesItem] {
+        // 候选里可能还留着带标点的老名字：显示前统一洗干净，重名的合成一条
+        var seen = Set<String>()
+        let base: [SpeciesItem] = app.speciesCandidates.compactMap { item in
+            let name = SpeciesRules.clean(item.name)
+            guard !name.isEmpty, !seen.contains(name) else { return nil }
+            seen.insert(name)
+            return SpeciesItem(name: name, count: item.count, used: item.used)
+        }
         let kw = keyword.trimmingCharacters(in: .whitespaces)
-        guard !kw.isEmpty else { return app.speciesCandidates }
-        return app.speciesCandidates.filter { $0.name.localizedCaseInsensitiveContains(kw) }
+        guard !kw.isEmpty else { return base }
+        return base.filter { $0.name.localizedCaseInsensitiveContains(kw) }
     }
 
-    private func toggle(_ name: String) {
+    private func toggle(_ raw: String) {
+        let name = SpeciesRules.clean(raw)
+        guard !name.isEmpty else { return }
         if let i = selected.firstIndex(of: name) {
             selected.remove(at: i)
         } else {
