@@ -212,6 +212,7 @@ final class AppState: ObservableObject {
 
     func logout() {
         UploadManager.shared.suspend()
+        SyncService.shared.suspend()
         Keychain.delete("fs_token")
         APIClient.shared.token = nil
         APIClient.shared.mediaToken = nil
@@ -231,96 +232,101 @@ final class AppState: ObservableObject {
 
     func loadSpots() async {
         guard token != nil else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let r: SpotsResponse = try await APIClient.shared.get("/api/spots")
-            spots = r.spots
-            facets = r.facets?.species ?? []
-            if let open = openedSpot,
-               let fresh = r.spots.first(where: { $0.id == open.id }) {
-                openedSpot = fresh
-            }
-        } catch {
-            showToast(error.localizedDescription)
+        // 本地优先：先把本地库里的内容贴上去，界面立刻可用（断网也能翻相册）
+        spots = SyncService.shared.spots
+        loading = spots.isEmpty
+        if let accId = account?.id {
+            await SyncService.shared.activate(accountId: accId)
         }
+        applySyncResult()
+        loading = false
+    }
+
+    /// 同步/本地变更之后把派生结果搬进 UI 状态
+    func applySyncResult() {
+        spots = SyncService.shared.spots
+        rebuildFacets()
+        if let open = openedSpot {
+            if let fresh = spots.first(where: { $0.uuid == open.uuid || $0.id == open.id }) {
+                openedSpot = fresh
+            } else {
+                openedSpot = nil
+            }
+        }
+    }
+
+    private func rebuildFacets() {
+        var counter: [String: Int] = [:]
+        for s in spots {
+            for n in s.speciesList { counter[n, default: 0] += 1 }
+        }
+        facets = counter.map { SpeciesFacet(name: $0.key, count: $0.value) }
+            .sorted { $0.count > $1.count }
+    }
+
+    /// 本地改完 → 入队 → 后台同步；返回值表示本地是否已经生效
+    @discardableResult
+    private func pushLocal(spot: Spot, fields: [String: Any]) -> Bool {
+        guard let uuid = spot.uuid, !uuid.isEmpty else {
+            showToast("这条数据还没同步好，请稍后重试")
+            return false
+        }
+        _ = SyncService.shared.localUpdateSpot(uuid: uuid, fields: fields)
+        applySyncResult()
+        Task { await SyncService.shared.syncNow(); applySyncResult() }
+        return true
+    }
+
+    @discardableResult
+    private func pushLocal(media: MediaItem, fields: [String: Any]) -> Bool {
+        guard let uuid = media.uuid, !uuid.isEmpty else {
+            showToast("这条素材还没同步好，请稍后重试")
+            return false
+        }
+        _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: fields)
+        applySyncResult()
+        Task { await SyncService.shared.syncNow(); applySyncResult() }
+        return true
     }
 
     func refreshSpot(_ id: Int) async {
-        do {
-            let s: Spot = try await APIClient.shared.get("/api/spots/\(id)")
-            if let i = spots.firstIndex(where: { $0.id == id }) {
-                spots[i] = s
-            }
-            if openedSpot?.id == id {
-                openedSpot = s
-            }
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        applySyncResult()
+        await SyncService.shared.syncNow()
+        applySyncResult()
     }
 
     func toggleStar(_ spot: Spot) async {
-        let next = !spot.starOn
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["star": next])
-            if let i = spots.firstIndex(where: { $0.id == spot.id }) {
-                spots[i] = spots[i].with(star: next ? 1 : 0)
-            }
-            if openedSpot?.id == spot.id {
-                openedSpot = openedSpot?.with(star: next ? 1 : 0)
-            }
-        } catch {
-            showToast(error.localizedDescription)
+        if pushLocal(spot: spot, fields: ["star": !spot.starOn]) {
+            showToast(spot.starOn ? "已取消星标" : "已加星标")
         }
     }
 
     func toggleMediaStar(spotID: Int, media: MediaItem) async {
-        let next = !media.starOn
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["star": next])
-            await refreshSpot(spotID)
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        if pushLocal(media: media, fields: ["star": !media.starOn]) { }
     }
 
     func renameSpot(_ spot: Spot, to name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != spot.name else { return }
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["name": trimmed])
-            if let i = spots.firstIndex(where: { $0.id == spot.id }) {
-                spots[i] = spots[i].with(name: trimmed)
-            }
-            if openedSpot?.id == spot.id {
-                openedSpot = openedSpot?.with(name: trimmed)
-            }
-            showToast("已改名")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        guard trimmed.count <= 20 else { showToast("名称需为 1–20 字"); return }
+        if pushLocal(spot: spot, fields: ["name": trimmed]) { showToast("已改名") }
     }
 
     func deleteSpot(_ spot: Spot) async {
-        do {
-            let _: SimpleOK = try await APIClient.shared.delete("/api/spots/\(spot.id)")
-            spots.removeAll { $0.id == spot.id }
-            if openedSpot?.id == spot.id { openedSpot = nil }
-            showToast("已删除相册")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        guard let uuid = spot.uuid, !uuid.isEmpty else { showToast("这条数据还没同步好"); return }
+        _ = SyncService.shared.localDeleteSpot(uuid: uuid)
+        if openedSpot?.uuid == uuid { openedSpot = nil }
+        applySyncResult()
+        showToast("已删除相册")
+        Task { await SyncService.shared.syncNow(); applySyncResult() }
     }
 
     func deleteMedia(_ media: MediaItem, spotID: Int) async {
-        do {
-            let _: SimpleOK = try await APIClient.shared.delete("/api/media/\(media.id)")
-            await refreshSpot(spotID)
-            showToast("已删除")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return }
+        _ = SyncService.shared.localDeleteMedia(uuid: uuid)
+        applySyncResult()
+        showToast("已删除")
+        Task { await SyncService.shared.syncNow(); applySyncResult() }
     }
 
     // MARK: - 编辑（鱼种 / 备注 / 素材）
@@ -343,96 +349,59 @@ final class AppState: ObservableObject {
     }
 
     func setSpotSpecies(_ spot: Spot, species: [String]) async {
-        let text = speciesText(species)
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["species": text])
-            let list = species.filter { !$0.isEmpty }
-            replace(spot.id) { $0.with(species: list) }
+        let list = species.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let text = list.joined(separator: "、")
+        if pushLocal(spot: spot, fields: ["species": list]) {
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
-        } catch {
-            showToast(error.localizedDescription)
         }
     }
 
     func setSpotNote(_ spot: Spot, note: String) async {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count <= 200 else { showToast("备注最多 200 字"); return }
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/spots/\(spot.id)", json: ["note": text])
-            replace(spot.id) { $0.with(note: text) }
+        if pushLocal(spot: spot, fields: ["note": text]) {
             showToast(text.isEmpty ? "已清空备注" : "备注已保存")
-        } catch {
-            showToast(error.localizedDescription)
         }
     }
 
     func renameMedia(_ media: MediaItem, in spot: Spot, to title: String) async {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...20).contains(text.count) else { showToast("名称需为 1–20 字"); return }
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["title": text])
-            updateMedia(spot.id, media.id) { $0.with(title: text) }
-            showToast("已保存新名称")
-        } catch {
-            showToast(error.localizedDescription)
-        }
+        if pushLocal(media: media, fields: ["title": text]) { showToast("已保存新名称") }
     }
 
     func setMediaNote(_ media: MediaItem, in spot: Spot, note: String) async {
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count <= 200 else { showToast("备注最多 200 字"); return }
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["note": text])
-            updateMedia(spot.id, media.id) { $0.with(note: text) }
+        if pushLocal(media: media, fields: ["note": text]) {
             showToast(text.isEmpty ? "已清空备注" : "备注已保存")
-        } catch {
-            showToast(error.localizedDescription)
         }
     }
 
     func setMediaSpecies(_ media: MediaItem, in spot: Spot, species: [String]) async {
-        let text = speciesText(species)
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["species": text])
-            updateMedia(spot.id, media.id) { $0.with(species: text) }
-            await refreshSpot(spot.id)
+        let list = species.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let text = list.joined(separator: "、")
+        if pushLocal(media: media, fields: ["species": list]) {
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
-        } catch {
-            showToast(error.localizedDescription)
         }
     }
 
     /// 星标素材：本地先翻转，避免整表重拉导致缩略图闪
     func toggleMediaStarInPlace(_ media: MediaItem, in spot: Spot) async {
-        let next = !media.starOn
-        updateMedia(spot.id, media.id) { $0.with(star: next ? 1 : 0) }
-        do {
-            let _: SimpleOK = try await APIClient.shared.patch("/api/media/\(media.id)", json: ["star": next])
-            await refreshSpot(spot.id)
-        } catch {
-            updateMedia(spot.id, media.id) { $0.with(star: next ? 0 : 1) }
-            showToast(error.localizedDescription)
-        }
+        if pushLocal(media: media, fields: ["star": !media.starOn]) { }
     }
 
     /// 删除单条素材；钓点被删空时返回 true，调用方需要关闭详情页
     @discardableResult
     func removeMedia(_ media: MediaItem, from spot: Spot) async -> Bool {
-        do {
-            let r: DeleteMediaResponse = try await APIClient.shared.delete("/api/media/\(media.id)")
-            if r.spotDeleted == true {
-                spots.removeAll { $0.id == spot.id }
-                openedSpot = nil
-                showToast("已删除，钓点已空一并移除")
-                return true
-            }
-            await refreshSpot(spot.id)
-            showToast("已删除")
-            return false
-        } catch {
-            showToast(error.localizedDescription)
-            return false
-        }
+        guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return false }
+        _ = SyncService.shared.localDeleteMedia(uuid: uuid)
+        applySyncResult()
+        let gone = !spots.contains { $0.uuid == spot.uuid }
+        showToast(gone ? "已删除，钓点已空一并移除" : "已删除")
+        if gone { openedSpot = nil }
+        Task { await SyncService.shared.syncNow(); applySyncResult() }
+        return gone
     }
 
     private func replace(_ spotID: Int, _ transform: (Spot) -> Spot) {

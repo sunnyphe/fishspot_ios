@@ -14,6 +14,29 @@ struct FishspotApp: App {
     }
 }
 
+/// 启动等待页：只有图标，缓慢呼吸（放大 + 透明度），不显示文字和转圈
+struct BootSplash: View {
+    @State private var breathing = false
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            Image("BrandMark")
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 118, height: 118)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .shadow(color: Theme.primary.opacity(breathing ? 0.22 : 0.10),
+                        radius: breathing ? 22 : 10, y: breathing ? 8 : 3)
+                .scaleEffect(breathing ? 1.06 : 0.94)
+                .opacity(breathing ? 1 : 0.74)
+                .animation(.easeInOut(duration: 1.75).repeatForever(autoreverses: true), value: breathing)
+        }
+        .onAppear { breathing = true }
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.scenePhase) private var scenePhase
@@ -23,10 +46,7 @@ struct RootView: View {
             Theme.bg.ignoresSafeArea()
 
             if app.isBooting {
-                VStack(spacing: 14) {
-                    BrandLogo(width: 150)
-                    ProgressView().tint(Theme.primary)
-                }
+                BootSplash()
             } else if app.account == nil {
                 LoginView()
             } else if app.mustChangePwd {

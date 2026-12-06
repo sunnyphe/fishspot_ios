@@ -44,6 +44,11 @@ struct MediaItem: Codable, Identifiable, Equatable {
     let poster_key: String?
     let view_key: String?
     let play_key: String?
+    /// 跨端同步主键
+    var uuid: String? = nil
+    var updatedTs: Int? = 0
+    /// 1 表示已软删除（本地只用于过滤，正常不会拿到）
+    var is_deleted: Int? = 0
 
     var isVideo: Bool { kind == "video" }
     var starOn: Bool { (star ?? 0) == 1 }
@@ -84,6 +89,10 @@ struct Spot: Codable, Identifiable, Equatable {
     let latest: String?
     let coverUrl: String?
     let media: [MediaItem]?
+    /// 跨端同步主键：服务端分配的全局 UUID，名称/坐标都不参与匹配
+    var uuid: String? = nil
+    /// 服务端权威修改时间（毫秒）；本地时间只用于展示
+    var updatedTs: Int? = 0
 
     var starOn: Bool { (star ?? 0) == 1 }
     /// 「星标」筛选与排序的口径：钓点本身星标，或其中素材被星标
@@ -270,7 +279,9 @@ extension Spot {
             starredMedia: starredMedia,
             latest: latest,
             coverUrl: coverUrl,
-            media: media ?? self.media
+            media: media ?? self.media,
+            uuid: uuid,
+            updatedTs: updatedTs
         )
     }
 }
@@ -293,7 +304,10 @@ extension MediaItem {
             thumb_key: thumb_key,
             poster_key: poster_key,
             view_key: view_key,
-            play_key: play_key
+            play_key: play_key,
+            uuid: uuid,
+            updatedTs: updatedTs,
+            is_deleted: is_deleted
         )
     }
 }

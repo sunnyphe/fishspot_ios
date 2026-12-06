@@ -3,7 +3,7 @@
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
 数据直接走线上接口 `https://fishspot.pheapp.com`。
 
-- 版本：**v1.3.0**（`MARKETING_VERSION = 1.3.0`）
+- 版本：**v1.4.0**（`MARKETING_VERSION = 1.4.0`）
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -35,7 +35,7 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
 2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.3.0-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.4.0-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -74,6 +74,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | 微调坐标 | 拖大头针改素材坐标，超阈值拆新钓点 | 一致（MKMapView 拖拽 + 实时距离 + 拆分提示） |
 | 地图 | 天地图底图、侧栏钓点列表、搜索、只看星标 | MapKit（标准/卫星）、底部钓点列表、搜索、只看星标、标注显示条数 |
 | 上传 | 分片上传、断点续传、多并发、查重 | 一致：4MB 分片 + 断点续传（退出 App 也不丢任务）+ 查重与失败原因；串行不并发 |
+| 同步 | 保存即写服务器变更日志；定时拉取变更刷新 | 本地优先 + 增量双向同步（UUID 主键、软删除、outbox 上行、游标下行） |
 | 修改密码 | 支持（需验旧密码） | 一致 |
 | 后台管理 | 完整（7 个 tab） | 未实现（管理操作请在网页端） |
 | 协议 | 弹层 | 原生 sheet，正文与网页同源打包 |
@@ -95,6 +96,19 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
    回到前台或点「继续上传」继续；服务端会话 7 天后过期则自动重新开局；
 5. 上传完成 / 重复跳过会删掉本地副本，清单保留 7 天可查，顶栏上传按钮上的数字是未完成数量。
 
+## 双向同步（v1.4.0）
+
+- **主键**：钓点与素材在服务端都有全局 UUID（`uuid`），跨端只认它，名称/坐标不参与匹配。
+- **本地优先**：读写都先落本地（`Application Support/FishspotSync/entities-<账号>.json`），
+  断网也能翻相册、改备注、加星标；改动立刻在界面生效，同时进 `outbox-<账号>.json` 待同步队列。
+- **上行**：联网后按顺序 `POST /api/sync/push`，服务端校验、写 `oplog`，返回最终版本；
+  客户端直接用返回值覆盖本地（这就是「最后修改胜出」的落地）。
+- **下行**：`GET /api/sync/pull?cursor=N` 只拉游标之后的变更；游标为 0 时走
+  `GET /api/sync/bootstrap` 拿一次快照，避免把历史流水全跑一遍。
+- **删除**：全链路软删除（`is_deleted` / `deleted_at`），展示层过滤；任意一端删了，
+  另一端后续的普通修改一律被拒（服务端返回「已删除」），最终两端都是删除状态。
+- **失败**：网络中断保留 `pending` 自动重试；服务端拒绝的标记为冲突并保留原因，不自动覆盖用户数据。
+
 ## 接口依赖
 
 | 接口 | 用途 |
@@ -108,6 +122,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `GET /api/species/suggestions` | 鱼种候选（最近使用 + 常见鱼种） |
 | `POST /api/me/password` | 修改密码（返回新 token） |
 | `POST /api/auth/sms/send`、`/api/auth/login-sms`、`/api/auth/register`、`/api/auth/reset-by-sms` | 短信登录、注册、找回密码 |
+| `GET /api/sync/bootstrap`、`GET /api/sync/pull`、`POST /api/sync/push`、`GET /api/sync/head` | 增量双向同步（游标 + oplog） |
 | `POST /api/upload/resumable/init` | 打开上传会话，返回 uploadId / 分片大小 / 已收分片 |
 | `GET /api/upload/resumable/{id}` | 查会话进度（uploading / processing / completed） |
 | `PUT /api/upload/resumable/{id}/chunk/{i}` | PUT 单个 4MB 分片（幂等，可重发） |
@@ -118,6 +133,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.4.0 | 2026-12-06 | 启动页改成只显示图标并做呼吸动画；接入双向增量同步：钓点/素材都有全局 UUID，本地优先读写（离线可用），人工操作先落本地再进 outbox 上行，用游标拉服务端增量；删除统一软删除、冲突按「删除优先 → 最后修改胜出」自动消解 |
 | v1.3.0 | 2026-12-05 | 上传改「任务制 + 断点续传」：选中的素材复制进沙盒队列并写清单，4MB 分片经 `/api/upload/resumable/*` 上传；关弹窗/退后台/杀掉 App 都不丢任务，重新进入自动按服务端 `received` 只补差集续传；上传失败按指数退避重试，连续失败停在「待续传」可手动继续；顶栏显示未完成数量；选择素材改为文件级导入，不再把整段视频读进内存 |
 | v1.2.0 | 2026-12-05 | 对齐手机版网页：相册三档排序与 ★N 标记；详情页补齐钓点/素材的鱼种、备注、改名、素材星标与删除、拍摄时间、左右翻页与索引、导航（高德/苹果）、在地图中查看、微调坐标；地图页加钓点列表（搜索+只看星标）与标注条数；上传改逐条进度与结果；账号页加修改密码 |
 | v1.1.1 | 2026-12-05 | 修复详情页图片/视频全部打不开：素材 key 是裸文件名，旧代码漏了 `/uploads/` 前缀与 `t=` 签名（封面自带前缀所以只有详情页挂）；空字符串 key 不再穿透；mediaToken 过期自动续签；视频加封面占位与失败重试；地图支持标准/卫星切换 |
