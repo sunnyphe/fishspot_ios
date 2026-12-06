@@ -180,6 +180,7 @@ final class SyncService {
             loaded = true
         }
         spots = derive()
+        await refreshRules()
         await syncNow()
     }
 
@@ -193,6 +194,65 @@ final class SyncService {
         loaded = false
         lastAccountId = nil
         accountId = nil
+    }
+
+    // MARK: - 建点（与服务端同一套规则）
+
+    /// 归并半径，来自 `/api/sync/rules`；取不到才用默认值，绝不在两边各写死一个数字
+    private(set) var mergeMeters = SpotRules.defaultMergeMeters
+
+    func refreshRules() async {
+        struct Rules: Codable { let mergeMeters: Int? }
+        if let r: Rules = try? await APIClient.shared.get("/api/sync/rules"),
+           let m = r.mergeMeters, m >= 10, m <= 50_000 {
+            mergeMeters = m
+        }
+    }
+
+    /// 半径内最近的钓点（对应服务端 `upload()` 里同一段判断）
+    func matchSpot(lat: Double, lng: Double) -> SyncSpot? {
+        var best: (SyncSpot, Int)?
+        for s in snapshot.spots where !s.isDeleted {
+            guard let slat = s.lat, let slng = s.lng else { continue }
+            let d = SpotRules.distanceMeters(lat, lng, slat, slng)
+            if d <= mergeMeters, best == nil || d < best!.1 { best = (s, d) }
+        }
+        return best?.0
+    }
+
+    /// 上传素材前确认这个本地钓点已经在服务端。
+    /// 没确认就传，服务端会按坐标另建一个点，本地平白多出一个空相册。
+    func ensureSpotSynced(uuid: String) async -> Bool {
+        if !hasPendingSpotCreate(uuid) { return true }
+        await syncNow()
+        return !hasPendingSpotCreate(uuid)
+    }
+
+    private func hasPendingSpotCreate(_ uuid: String) -> Bool {
+        outbox.contains {
+            $0.entity == "spot" && $0.op == "create" && $0.uuid == uuid && $0.status == .pending
+        }
+    }
+
+    /// 导入素材时调用：能归入已有钓点就归入，否则在本地立刻建一个并马上上行。
+    /// 建点不等上传完成，所以断网时也能「导入即见」。
+    func resolveSpot(lat: Double, lng: Double, shotAt: Date?) -> String {
+        if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
+        let alive = snapshot.spots.filter { !$0.isDeleted }.map { $0.name }
+        let name = SpotRules.uniqueName(SpotRules.fallbackName(shotAt ?? Date()), existing: alive)
+        return localCreateSpot(name: name, lat: lat, lng: lng)
+    }
+
+    @discardableResult
+    func localCreateSpot(name: String, lat: Double, lng: Double, note: String = "") -> String {
+        let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, note: note, updatedTs: nowMs())
+        snapshot.spots.append(spot)
+        enqueue(entity: "spot", op: "create", uuid: uuid,
+                fields: ["name": name, "lat": lat, "lng": lng, "note": note])
+        persist()
+        spots = derive()
+        return uuid
     }
 
     // MARK: - 本地读写（本地优先：先改本地，再入队上行）

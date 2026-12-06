@@ -53,6 +53,13 @@ struct MediaItem: Codable, Identifiable, Equatable {
     var isVideo: Bool { kind == "video" }
     var starOn: Bool { (star ?? 0) == 1 }
 
+    /// 列表与转场的标识：本地刚建、还没被服务端确认的钓点 id 是 0，
+    /// 拿 id 当 key 会让多条新记录撞在一起（ForEach 重复 id、几何动画串台）
+    var key: String {
+        if let u = uuid, !u.isEmpty { return u }
+        return "id-\(id)"
+    }
+
     /// 服务端会把「没有的版本」返回成**空字符串**而不是 null
     /// （例如视频的 `thumb_key` 是 ""、图片的 `view_key` 偶尔是 ""）。
     /// 直接用 `a ?? b` 会拿到 "" 而不落到 b，导致详情页素材地址为空 → 加载失败。
@@ -174,6 +181,12 @@ struct UploadResult: Codable {
     let duplicate: Bool?
     let spotName: String?
     let spotId: Int?
+    /// 服务端最终落在哪个钓点、哪条素材（本地建点/本地素材 uuid 会被原样沿用）
+    let spotUuid: String?
+    let mediaUuid: String?
+    let createdNew: Bool?
+    let hasGps: Bool?
+    let gpsMissing: Bool?
 }
 
 struct UploadResponse: Codable {

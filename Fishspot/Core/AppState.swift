@@ -247,7 +247,11 @@ final class AppState: ObservableObject {
         spots = SyncService.shared.spots
         rebuildFacets()
         if let open = openedSpot {
-            if let fresh = spots.first(where: { $0.uuid == open.uuid || $0.id == open.id }) {
+            let key = open.uuid ?? ""
+            let fresh = key.isEmpty
+                ? spots.first(where: { open.id != 0 && $0.id == open.id })
+                : spots.first(where: { $0.uuid == key })
+            if let fresh = fresh {
                 openedSpot = fresh
             } else {
                 openedSpot = nil

@@ -24,14 +24,14 @@ struct AlbumView: View {
                     emptyView
                 } else if app.listMode {
                     LazyVStack(spacing: 9) {
-                        ForEach(app.filteredSpots) { spot in
+                        ForEach(app.filteredSpots, id: \.key) { spot in
                             SpotCard(spot: spot, listMode: true, namespace: namespace)
                                 .onTapGesture { open(spot) }
                         }
                     }
                 } else {
                     LazyVGrid(columns: cols, spacing: 12) {
-                        ForEach(app.filteredSpots) { spot in
+                        ForEach(app.filteredSpots, id: \.key) { spot in
                             SpotCard(spot: spot, listMode: false, namespace: namespace)
                                 .onTapGesture { open(spot) }
                         }
@@ -207,6 +207,8 @@ struct SpotCard: View {
     let listMode: Bool
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
+    /// 本地刚建的钓点里还排着队上传的素材，要在封面上看得见
+    @ObservedObject private var uploads = UploadManager.shared
 
     var body: some View {
         if listMode { listBody } else { gridBody }
@@ -319,10 +321,12 @@ struct SpotCard: View {
         .shadow(color: Theme.ink.opacity(0.07), radius: 7, x: 0, y: 3)
     }
 
+    private var waitingUploads: Int { uploads.pendingCount(forSpot: spot.uuid ?? "") }
+
     private var cover: some View {
         ZStack(alignment: .topLeading) {
             RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath)
-                .matchedGeometryEffect(id: "cover-\(spot.id)", in: namespace)
+                .matchedGeometryEffect(id: "cover-\(spot.key)", in: namespace)
 
             LinearGradient(
                 colors: [Color.black.opacity(0.18), Color.clear, Color.black.opacity(0.22)],
@@ -352,6 +356,19 @@ struct SpotCard: View {
                             .foregroundColor(.white.opacity(0.92))
                     }
                     Spacer()
+                    if waitingUploads > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.circle")
+                                .font(.system(size: 9.5))
+                            Text("待传 \(waitingUploads)")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.primary.opacity(0.92))
+                        .clipShape(Capsule())
+                    }
                     HStack(spacing: 3) {
                         Image(systemName: "photo")
                             .font(.system(size: 9.5))

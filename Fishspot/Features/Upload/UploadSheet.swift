@@ -183,7 +183,7 @@ struct UploadSheet: View {
     }
 
     private var hint: some View {
-        Text("关掉这个页面、退到后台、甚至退出 App 都不会丢任务：素材已经复制到本机队列，下次打开会自动从断点续传。\n钓点由素材自带的定位信息生成，同一处素材会归入同一个相册；没有定位信息的素材上传后不会出现，请先在相机里开启定位。")
+        Text("选完素材就按它自带的定位在本地建好钓点（同一处会归入同一个相册），所以相册里立刻能看到它，此时照片还在排队上传。\n关掉这个页面、退到后台、甚至退出 App 都不会丢任务：素材已复制到本机队列，下次打开自动从断点续传。没有定位信息的素材服务端不收，请先在相机里开启定位。")
             .font(.system(size: 11.5))
             .foregroundColor(Theme.ink2)
             .lineSpacing(3)
@@ -199,11 +199,19 @@ struct UploadSheet: View {
             selection = []
         }
         var batch: [PickedMedia] = []
+        var noGps = 0
         for item in picked {
             let label = "\(mgr.tasks.count + batch.count + 1)"
-            if let media = await MediaImporter.load(item, displayName: "素材 \(label)") {
-                batch.append(media)
+            guard var media = await MediaImporter.load(item, displayName: "素材 \(label)") else { continue }
+            // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
+            // 这一步不依赖网络，也不等上传完成，所以相册里立刻就能看到这个钓点。
+            if let tag = await GeoReader.read(media.url, isVideo: media.isVideo) {
+                media.spotUuid = SyncService.shared.resolveSpot(
+                    lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
+            } else {
+                noGps += 1
             }
+            batch.append(media)
         }
         guard !batch.isEmpty else {
             app.showToast("没能读取到这些素材，请重试")
@@ -211,6 +219,15 @@ struct UploadSheet: View {
         }
         mgr.enqueue(batch, species: species.trimmingCharacters(in: .whitespaces),
                     note: note.trimmingCharacters(in: .whitespaces))
+        app.applySyncResult()
+        if noGps > 0 {
+            app.showToast("\(batch.count - noGps) 项已归入钓点；\(noGps) 项没有定位信息，服务端会拒收")
+        } else if batch.count == 1, let uuid = batch[0].spotUuid,
+                  let spot = app.spots.first(where: { $0.uuid == uuid }) {
+            app.showToast("已归入「\(spot.name)」")
+        } else {
+            app.showToast("已归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点，开始上传")
+        }
         species = ""
         note = ""
     }

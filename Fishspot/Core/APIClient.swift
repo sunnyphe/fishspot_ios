@@ -334,12 +334,15 @@ final class APIClient {
 
     /// 打开一个上传会话。服务端按 4MB 切片，返回 `received`（已收到的分片序号）。
     /// 注意：同一个文件重复调 init 会新建一个会话，所以只在本地没有 uploadId 时才调。
-    func resumableInit(filename: String, size: Int, species: String, note: String) async throws -> ResumableSession {
+    func resumableInit(filename: String, size: Int, species: String, note: String,
+                       spotUuid: String = "", mediaUuid: String = "") async throws -> ResumableSession {
         var req = URLRequest(url: url("/api/upload/resumable/init"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "filename": filename, "size": size, "species": species, "note": note,
+            // 本地已经建好的钓点 / 已经分配的素材 uuid：服务端沿用，两端就是同一条记录
+            "spotUuid": spotUuid, "mediaUuid": mediaUuid,
         ])
         if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         return try decode(try await send(req, attempts: 2))

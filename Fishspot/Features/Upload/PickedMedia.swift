@@ -15,6 +15,8 @@ struct PickedMedia {
     let isVideo: Bool
     let size: Int
     let displayName: String
+    /// 导入时按内嵌 GPS 在本地匹配/新建出来的钓点
+    var spotUuid: String?
 }
 
 /// PhotosPicker 的文件级「可传输对象」：拿到的是相册导出的临时文件副本
@@ -70,6 +72,6 @@ enum MediaImporter {
         let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
 
         return PickedMedia(url: url, ext: ext, mime: mime, isVideo: isVideo,
-                           size: size, displayName: displayName)
+                           size: size, displayName: displayName, spotUuid: nil)
     }
 }

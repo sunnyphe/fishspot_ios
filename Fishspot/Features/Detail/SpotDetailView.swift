@@ -9,6 +9,8 @@ struct SpotDetailView: View {
     let namespace: Namespace.ID
 
     @EnvironmentObject var app: AppState
+    /// 本地刚建的钓点还没有素材，要能看到「还有几项在传」
+    @ObservedObject private var uploads = UploadManager.shared
 
     @State private var index = 0
     @State private var route: EditRoute?
@@ -28,17 +30,10 @@ struct SpotDetailView: View {
             VStack(spacing: 0) {
                 header
 
-                if medias.isEmpty {
-                    Spacer()
-                    Text("这个钓点还没有素材")
-                        .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.6))
-                    Spacer()
-                } else {
-                    stage
-                    strip
-                    panel
-                }
+                // 空相册也要能改名/加备注/删除：stage 自己会切成空态，只是不显示缩略图条
+                stage
+                if !medias.isEmpty { strip }
+                panel
             }
         }
         .sheet(item: $route) { r in
@@ -181,7 +176,54 @@ struct SpotDetailView: View {
 
     // MARK: - 主图
 
+    @ViewBuilder
     private var stage: some View {
+        if medias.isEmpty {
+            emptyStage
+        } else {
+            filledStage
+        }
+    }
+
+    /// 空相册：导入素材时本地就把钓点建好了，照片还在上传队列里
+    private var emptyStage: some View {
+        ZStack {
+            Color.black
+            VStack(spacing: 12) {
+                Image(systemName: "arrow.up.circle")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundColor(.white.opacity(0.85))
+                Text(waitingCount > 0 ? "还有 \(waitingCount) 项在排队上传" : "这个相册还没有素材")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                Text("钓点是导入素材时按它自带的定位在本地建的，上传完成后照片会自己出现在这里")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .padding(.horizontal, 36)
+                if waitingCount > 0 {
+                    Button {
+                        app.showUpload = true
+                    } label: {
+                        Text("查看上传进度")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(Theme.primary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
+            }
+        }
+    }
+
+    private var waitingCount: Int { uploads.pendingCount(forSpot: spot.uuid ?? "") }
+
+    private var filledStage: some View {
         ZStack {
             TabView(selection: $index) {
                 ForEach(Array(medias.enumerated()), id: \.element.id) { pair in
@@ -242,7 +284,7 @@ struct SpotDetailView: View {
                     // SwiftUI 行为未定义，实测表现为详情页图片不渲染。
                     RemoteImage(path: path, contentMode: .fit)
                         .matchedGeometryEffect(
-                            id: "cover-\(spot.id)",
+                            id: "cover-\(spot.key)",
                             in: namespace,
                             isSource: false
                         )

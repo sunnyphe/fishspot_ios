@@ -127,7 +127,9 @@ final class UploadManager: ObservableObject {
             var task = UploadTask.make(
                 id: id, name: "\(id).\(ext)", displayName: pick.displayName,
                 ext: ext, size: pick.size, mime: pick.mime, isVideo: isVideo,
-                species: species, note: note, accountId: acc
+                species: species, note: note, accountId: acc,
+                // 导入时已经按 GPS 在本地归好类；没定位的就留空，交给服务端按坐标处理
+                spotUuid: pick.spotUuid
             )
 
             if !Self.allowedExts.contains(ext) {
@@ -164,6 +166,12 @@ final class UploadManager: ObservableObject {
         persist()
         start()
         return ids
+    }
+
+    /// 某个钓点里还在排队的素材数：导入即建点后，相册卡片要显示「N 项待上传」
+    func pendingCount(forSpot uuid: String) -> Int {
+        guard !uuid.isEmpty else { return 0 }
+        return tasks.filter { $0.spotUuid == uuid && $0.isPending }.count
     }
 
     /// 手动「继续上传 / 全部重试」
@@ -334,6 +342,12 @@ final class UploadManager: ObservableObject {
             throw Failure.fatal("本地素材已丢失，请重新选择这个文件")
         }
 
+        // 本地钓点必须先落到服务端：否则 init 时服务端找不到它，会按坐标另建一个
+        if let spotUuid = snap.spotUuid, !spotUuid.isEmpty {
+            let synced = await SyncService.shared.ensureSpotSynced(uuid: spotUuid)
+            if !synced { throw Failure.retryable("钓点信息还没同步上去，稍后自动继续") }
+        }
+
         var uploadId = snap.uploadId
         var chunkSize = snap.chunkSize > 0 ? snap.chunkSize : Self.fallbackChunkSize
         var total = snap.totalChunks
@@ -368,7 +382,8 @@ final class UploadManager: ObservableObject {
         // 2) 没有会话就开一个
         if uploadId == nil {
             let s = try await APIClient.shared.resumableInit(
-                filename: snap.name, size: snap.size, species: snap.species, note: snap.note
+                filename: snap.name, size: snap.size, species: snap.species, note: snap.note,
+                spotUuid: snap.spotUuid ?? "", mediaUuid: snap.mediaUuid
             )
             uploadId = s.uploadId
             chunkSize = s.chunkSize
@@ -494,6 +509,10 @@ final class UploadManager: ObservableObject {
         if let t = tasks.first(where: { $0.id == id }) { store.removePayload(t) }
         if finishedOK { batchOK += 1 }
         persist()
+        // 服务端已经落库：立刻拉一次增量，本地「刚建的钓点 + 新素材」马上对齐
+        if finishedOK || (result?.duplicate == true) {
+            SyncService.shared.noteUploaded(spotUuid: result?.spotUuid ?? "", mediaUuid: result?.mediaUuid ?? "")
+        }
     }
 
     // MARK: - 小工具
