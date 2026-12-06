@@ -342,6 +342,15 @@ final class UploadManager: ObservableObject {
             throw Failure.fatal("本地素材已丢失，请重新选择这个文件")
         }
 
+        // 老任务可能还没有本地素材 uuid，这里补一个并落盘，之后续传都用同一个
+        var mediaUuid = snap.mediaUuid
+        if mediaUuid == nil {
+            let made = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            mediaUuid = made
+            mutate(id) { $0.mediaUuid = made }
+            persist()
+        }
+
         // 本地钓点必须先落到服务端：否则 init 时服务端找不到它，会按坐标另建一个
         if let spotUuid = snap.spotUuid, !spotUuid.isEmpty {
             let synced = await SyncService.shared.ensureSpotSynced(uuid: spotUuid)
@@ -383,7 +392,7 @@ final class UploadManager: ObservableObject {
         if uploadId == nil {
             let s = try await APIClient.shared.resumableInit(
                 filename: snap.name, size: snap.size, species: snap.species, note: snap.note,
-                spotUuid: snap.spotUuid ?? "", mediaUuid: snap.mediaUuid
+                spotUuid: snap.spotUuid ?? "", mediaUuid: mediaUuid ?? ""
             )
             uploadId = s.uploadId
             chunkSize = s.chunkSize

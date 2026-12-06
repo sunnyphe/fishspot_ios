@@ -31,8 +31,9 @@ struct UploadTask: Identifiable, Codable, Equatable {
     var note: String
     /// 本地建好/匹配好的钓点（nil = 交给服务端按坐标归并）
     var spotUuid: String?
-    /// 本地给这条素材分配的 uuid，服务端会原样使用
-    var mediaUuid: String
+    /// 本地给这条素材分配的 uuid，服务端会原样使用。
+    /// 必须是可选：v1.4 及更早的清单没有这个字段，非可选会整份解码失败（等于丢任务）
+    var mediaUuid: String?
     var accountId: Int
     /// 服务端会话 id；为空表示还没 init
     var uploadId: String?
@@ -72,7 +73,9 @@ struct UploadTask: Identifiable, Codable, Equatable {
             id: id, name: name, displayName: displayName, ext: ext, size: size,
             mime: mime, isVideo: isVideo, species: species, note: note,
             spotUuid: spotUuid,
-            mediaUuid: mediaUuid.isEmpty ? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : mediaUuid,
+            mediaUuid: mediaUuid.isEmpty
+                ? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                : mediaUuid,
             accountId: accountId, uploadId: nil, chunkSize: 0, totalChunks: 0,
             received: [], status: .queued, progress: 0, message: "", spotName: "",
             attempts: 0, createdAt: now, updatedAt: now
