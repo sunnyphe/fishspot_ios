@@ -192,8 +192,8 @@ struct SpotsMapView: View {
                 searchRow
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
-                        ForEach(pinned, id: \.key) { spot in
-                            listRow(spot)
+                        ForEach(Array(pinned.enumerated()), id: \.element.key) { pair in
+                            listRow(pair.element)
                             Divider().overlay(Theme.line).padding(.leading, 64)
                         }
                         if pinned.isEmpty {
