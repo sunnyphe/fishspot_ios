@@ -303,11 +303,25 @@ final class SyncService {
                                lat: lat, lng: lng, place: place)
     }
 
-    /// 临时名（日期兜底）的钓点，后来问到了地名就换掉
-    private func refineNameLater(uuid: String, lat: Double, lng: Double) {
+    /// 临时名（日期兜底）的钓点，后来问到了地名就换掉。
+    ///
+    /// 必须带重试：一批素材同时导入时，逆地理可能整批超时并被 `PlaceResolver`
+    /// 拉进冷却，只试一次的话这个名字就永久停在「2026-12-07 钓点」了。
+    private func refineNameLater(uuid: String, lat: Double, lng: Double, attempt: Int = 0) {
         Task { [weak self] in
             guard let self else { return }
-            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng) else { return }
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(attempt) * 8_000_000_000)
+            }
+            // 临时名只能继续试，不能被上一批失败留下的冷却期挡住
+            PlaceResolver.clearCooldown()
+            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng),
+                  !info.name.isEmpty else {
+                if attempt < 3 {
+                    self.refineNameLater(uuid: uuid, lat: lat, lng: lng, attempt: attempt + 1)
+                }
+                return
+            }
             guard let i = self.snapshot.spots.firstIndex(where: { $0.uuid == uuid }),
                   !self.snapshot.spots[i].isDeleted,
                   SpotRules.isProvisionalName(self.snapshot.spots[i].name) else { return }

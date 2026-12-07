@@ -18,7 +18,7 @@ enum PlaceResolver {
     private static let decimals = 3
 
     /// 逆地理失败后沉默一段时间：一批 20 条素材不能每条都等一次超时
-    private static let cooldown: TimeInterval = 60
+    private static let cooldown: TimeInterval = 20
     private static var cooldownUntil: Date?
 
     private static let storeURL: URL = {
@@ -57,6 +57,12 @@ enum PlaceResolver {
     }
 
     // MARK: - 落盘
+
+    /// 清掉失败冷却。批量导入时一批请求可能整批失败，冷却会把后面的重试也挡住，
+    /// 那些用日期兜底的钓点就再也改不回来了。
+    static func clearCooldown() {
+        cooldownUntil = nil
+    }
 
     private static func loadCache() -> [String: PlaceInfo] {
         guard let data = try? Data(contentsOf: storeURL),
