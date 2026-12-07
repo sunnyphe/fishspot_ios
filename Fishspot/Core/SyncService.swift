@@ -68,6 +68,11 @@ private struct SyncSnapshot: Codable {
     /// 快照结构版本。字段有增删时递增：老快照缺新字段（例如 v1.6.1 之前的没有
     /// `storageKey`，视频因此找不到可播地址），载入时把游标归零，下次联网整份重拉。
     var schema: Int? = nil
+    /// 上一次整份重拉（bootstrap）的时刻，毫秒。用于周期性全量对账：
+    /// 游标可能因为老版本的缺陷被推过头（push 曾把游标顶到全局最大 seq，
+    /// 跳过了并发写入的变更），只靠增量永远补不回来，得定期整份重来一遍。
+    /// Optional 是为了让老快照仍能解码，否则解码失败会丢掉整个本地缓存。
+    var lastFullSync: Int? = nil
     static let currentSchema = 2
 }
 
@@ -439,7 +444,10 @@ final class SyncService {
                     outbox[oi].note = r.reason ?? "服务端拒绝该变更"
                 }
             }
-            if let c = resp.cursor, c > snapshot.cursor { snapshot.cursor = c }
+            // 这里以前会把服务端回的 cursor 顶到本地游标上，而那个值是「处理完之后的
+            // 全局最大 seq」：push 期间上传线程新建的钓点、另一台设备刚写的内容，
+            // seq 都更小，于是被当成已读永久跳过（v1.8.0 及以前丢数据的原因）。
+            // 游标只能由 pull 的增量流推进，上行一律不碰。
         } catch {
             // 网络问题：保持 pending，下次同步/回前台再试
             for i in outbox.indices where outbox[i].status == .pending {
@@ -449,12 +457,17 @@ final class SyncService {
     }
 
     private func pullChanges() async {
+        if needsFullResync() {
+            // 整份重拉：老版本可能已经把游标推过头，被跳过的变更靠增量永远补不回来
+            snapshot.cursor = 0
+        }
         do {
             if snapshot.cursor == 0 {
                 let boot: SyncBootstrapResp = try await APIClient.shared.get("/api/sync/bootstrap")
                 snapshot.spots = boot.spots
                 snapshot.media = boot.media
                 snapshot.cursor = boot.cursor
+                snapshot.lastFullSync = nowMs()
             } else {
                 var cursor = snapshot.cursor
                 for _ in 0..<10 {
@@ -475,6 +488,21 @@ final class SyncService {
         } catch {
             // 离线：继续用本地缓存，等下一次触发
         }
+    }
+
+    /// 是否该做一次整份对账。
+    ///
+    /// 游标是单调的，只要有一次被推过头（老版本 push 会把游标顶到全局最大 seq），
+    /// 被跳过的那几条就再也不会出现在增量里。所以除了修掉推游标的地方，
+    /// 还要给已经漂移的设备一条自愈路径：一天一次整份重拉。
+    ///
+    /// 只挡「待推送」的改动：bootstrap 会整份覆盖快照，会把还没上行的字段冲掉。
+    /// conflict 状态的 op 不用挡——那是服务端已经裁决过的，本地本来就要以服务端为准；
+    /// 而且冲突记录会保留一段时间，拿它挡会让对账永远跑不起来。
+    private func needsFullResync() -> Bool {
+        if outbox.contains(where: { $0.status == .pending }) { return false }
+        guard let last = snapshot.lastFullSync else { return true }
+        return nowMs() - last > 24 * 3600 * 1000
     }
 
     // MARK: - 应用服务端版本
