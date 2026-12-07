@@ -6,6 +6,10 @@ import SwiftUI
 /// 关键点：**不新开地图**。地图还是用户正在看的那个 MKMapView，
 /// 只是叠上一个大头针、钓点中心和阈值圈，底部卡片换成素材条。
 /// 这样用户在图上发现某个点标偏了，直接拖，视野、图层、比例尺都不变。
+///
+/// `@MainActor`：`mergeMeters` 读的是 SyncService 上的主线程隔离属性，
+/// 这个会话只在 SwiftUI 视图里用，标注上去比到处传阈值干净。
+@MainActor
 struct AdjustSession {
     let spot: Spot
     let medias: [MediaItem]
