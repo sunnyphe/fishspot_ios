@@ -20,6 +20,9 @@ struct SpotsMapView: View {
     @State private var adjust: AdjustSession?
     /// 进入调整态时让地图只看一眼针在不在屏幕内，变化才触发一次平移
     @State private var adjustFocusToken = 0
+    /// 刚保存成功的位置：地图上留一个绿色对勾针，1.4 秒后自行消失
+    @State private var savedPin: CLLocationCoordinate2D?
+    @State private var savedPinToken = 0
     /// 定位到我（只有用户点按钮才请求权限）
     @ObservedObject private var locator = UserLocation.shared
     @State private var showLocationAlert = false
@@ -45,6 +48,7 @@ struct SpotsMapView: View {
                 adjustCenter: adjust?.center,
                 adjustRadius: Double(adjust?.mergeMeters ?? 500),
                 adjustFocusToken: adjustFocusToken,
+                savedPin: savedPin,
                 onAdjustMove: { c in
                     guard adjust != nil else { return }
                     updateAdjust { $0.pin = c }
@@ -52,6 +56,7 @@ struct SpotsMapView: View {
             ) { id in
                 guard adjust == nil else { return }
                 guard let spot = pinned.first(where: { $0.id == id }) else { return }
+                savedPin = nil
                 withAnimation(.easeOut(duration: 0.18)) { selected = spot }
             }
             .ignoresSafeArea(edges: .bottom)
@@ -316,6 +321,7 @@ struct SpotsMapView: View {
             adjust = session
             selected = spot
             listOpen = false
+            savedPin = nil
         }
         // 只在针跑到屏幕外时做一次平移（不动跨度），视野本身不缩放
         adjustFocusToken += 1
@@ -351,6 +357,16 @@ struct SpotsMapView: View {
                 return
             }
             stopAdjust()
+            // 针不立刻撤：换成绿色对勾停在保存后的位置上，用户能确认它落在哪，
+            // 否则针一消失、钓点标记原位浮现，看起来就像「白调了」
+            savedPin = pin
+            savedPinToken += 1
+            let token = savedPinToken
+            Task {
+                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                guard savedPinToken == token else { return }
+                withAnimation(.easeOut(duration: 0.25)) { savedPin = nil }
+            }
             // 坐标变了甚至拆出了新钓点，卡片要指向刷新后的同一条
             if let again = app.spots.first(where: { $0.id == keep }) {
                 selected = again
@@ -455,6 +471,7 @@ struct SpotsMapView: View {
     private func listRow(_ spot: Spot) -> some View {
         Button {
             selected = spot
+            savedPin = nil
             if let c = spot.coordinate {
                 // 回到看钓点的常规视野（「定位到我」会把跨度压到 4km）
                 focusSpan = 12000

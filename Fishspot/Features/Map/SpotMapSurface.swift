@@ -42,6 +42,16 @@ final class MapAdjustCenterPin: NSObject, MKAnnotation {
     var title: String? { "钓点中心" }
 }
 
+/// 刚保存成功的大头针：绿色对勾，停 1 秒多再消失
+final class MapSavedPin: NSObject, MKAnnotation {
+    let coordinate: CLLocationCoordinate2D
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+        super.init()
+    }
+    var title: String? { "已保存" }
+}
+
 /// 用 MKMapView 而不是 SwiftUI 的 `Map`：
 /// 只有 UIKit 这层能自由切 `mapType`（标准 / 卫星 / 卫星+注记），
 /// SwiftUI 的 MapStyle 里 `.hybrid` 要 iOS 17，`.imagery` 又不带注记。
@@ -62,6 +72,8 @@ struct SpotMapSurface: UIViewRepresentable {
     var adjustRadius: CLLocationDistance = 500
     /// 进入调整态时自增一次：只在针不在屏幕内时平移地图（绝不改缩放）
     var adjustFocusToken: Int = 0
+    /// 刚保存成功的位置：用「已保存」样式的针多停一会儿，让用户看清它落在哪
+    var savedPin: CLLocationCoordinate2D? = nil
     /// 拖动大头针或点地图都会回这里
     var onAdjustMove: ((CLLocationCoordinate2D) -> Void)? = nil
     let onSelect: (Int) -> Void
@@ -96,13 +108,21 @@ struct SpotMapSurface: UIViewRepresentable {
             mv.mapType = mapType
         }
 
-        // 增量更新标注：只在集合变化时增删，避免每次选中都重建（重建会闪）
+        // 增量更新标注：只在集合或坐标变化时增删，避免每次选中都重建（重建会闪）
         let want = spots.compactMap { SpotAnnotation(spot: $0) }
         let wantIDs = Set(want.map { $0.spotID })
         let have = mv.annotations.compactMap { $0 as? SpotAnnotation }
         let haveIDs = Set(have.map { $0.spotID })
 
-        if wantIDs != haveIDs {
+        // 素材调坐标后服务端会重算钓点质心（只剩一条素材时甚至整体挪点），
+        // ID 没变但位置变了——不重建的话标记会停在旧位置，看起来像没保存成功
+        let moved = have.contains { old in
+            guard let now = want.first(where: { $0.spotID == old.spotID }) else { return false }
+            return abs(now.coordinate.latitude - old.coordinate.latitude) > 1e-9
+                || abs(now.coordinate.longitude - old.coordinate.longitude) > 1e-9
+        }
+
+        if wantIDs != haveIDs || moved {
             mv.removeAnnotations(have)
             mv.addAnnotations(want)
         }
@@ -131,6 +151,24 @@ struct SpotMapSurface: UIViewRepresentable {
 
         // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
         syncAdjustLayers(mv, coordinator: context.coordinator)
+
+        // 刚保存成功的位置：绿色对勾针，停一会儿再消失，避免针一撤就像「弹回原处」
+        if let sp = savedPin {
+            let cur = context.coordinator.savedPinAnnotation
+            let same = cur.map {
+                abs($0.coordinate.latitude - sp.latitude) <= 1e-9
+                    && abs($0.coordinate.longitude - sp.longitude) <= 1e-9
+            } ?? false
+            if !same {
+                if let cur = cur { mv.removeAnnotation(cur) }
+                let a = MapSavedPin(coordinate: sp)
+                context.coordinator.savedPinAnnotation = a
+                mv.addAnnotation(a)
+            }
+        } else if let a = context.coordinator.savedPinAnnotation {
+            mv.removeAnnotation(a)
+            context.coordinator.savedPinAnnotation = nil
+        }
 
         // 进入调整态时若针落在屏幕外，只平移过去（保持用户当前的缩放级别）
         if let pin = adjustPin, context.coordinator.lastAdjustFocusToken != adjustFocusToken {
@@ -206,6 +244,7 @@ struct SpotMapSurface: UIViewRepresentable {
         var adjustPinAnnotation: MapAdjustPin?
         var adjustCenterAnnotation: MapAdjustCenterPin?
         var adjustCircle: MKCircle?
+        var savedPinAnnotation: MapSavedPin?
 
         init(_ parent: SpotMapSurface) {
             self.parent = parent
@@ -224,6 +263,18 @@ struct SpotMapSurface: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if annotation is MapSavedPin {
+                let id = "map-saved-pin"
+                let v = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
+                    ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
+                v.annotation = annotation
+                v.isDraggable = false
+                v.canShowCallout = false
+                v.markerTintColor = UIColor(red: 0.18, green: 0.62, blue: 0.36, alpha: 1)
+                v.glyphImage = UIImage(systemName: "checkmark")
+                v.displayPriority = .required
+                return v
+            }
             if let p = annotation as? MapAdjustPin {
                 let id = "map-adjust-pin"
                 let v = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
