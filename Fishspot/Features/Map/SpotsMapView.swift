@@ -16,6 +16,8 @@ struct SpotsMapView: View {
     /// 居中时铺开的范围：看钓点 12km，定位到自己 4km
     @State private var focusSpan: CLLocationDistance = 12000
     @State private var showMapAppChoice = false
+    /// 在地图卡片上直接调素材坐标：钓点坐标不可改，改的是它下面每一条素材
+    @State private var adjustSpot: Spot?
     /// 定位到我（只有用户点按钮才请求权限）
     @ObservedObject private var locator = UserLocation.shared
     @State private var showLocationAlert = false
@@ -95,6 +97,28 @@ struct SpotsMapView: View {
         .onChange(of: app.focusSpotID) { _ in applyFocusIfNeeded() }
         .onChange(of: locator.fixToken) { _ in
             if let c = locator.coordinate { center(on: c) }
+        }
+        .sheet(item: $adjustSpot, onDismiss: {
+            // 保存后坐标可能变了（甚至拆出了新钓点），刷新并把卡片指向同一条钓点
+            let keep = selected?.id
+            Task {
+                await app.loadSpots()
+                if let keep, let again = app.spots.first(where: { $0.id == keep }) {
+                    selected = again
+                }
+            }
+        }) { spot in
+            Group {
+                if let first = spot.items.first {
+                    AdjustPositionView(spot: spot, media: first, medias: spot.items)
+                        .environmentObject(app)
+                } else {
+                    Text("这个钓点还没有素材")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.ink2)
+                        .padding(30)
+                }
+            }
         }
     }
 
@@ -213,6 +237,22 @@ struct SpotsMapView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                // 发现某个钓点的照片/视频位置不对，就地调，不用先进相册
+                if !spot.items.isEmpty {
+                    Button {
+                        adjustSpot = spot
+                    } label: {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(Theme.primaryDark)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.chipBg)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("调整素材坐标")
+                }
 
                 if spot.coordinate != nil {
                     Button {

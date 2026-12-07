@@ -2,22 +2,30 @@ import MapKit
 import SwiftUI
 import UIKit
 
-/// 微调素材坐标：GPS 漂移时把大头针拖回真实位置。
+/// 调整素材坐标：GPS 漂移时把大头针拖回真实位置。
 /// 服务端按「离钓点中心超过阈值就拆分新钓点」处理，这里要把距离实时显示出来，
 /// 否则用户拖完发现相册被拆成两个会很困惑。
+///
+/// 钓点本身的坐标不开放修改，能改的只有每一条素材；`medias` 用来在顶部切换素材，
+/// 地图页的「坐标调整」会一次把整个钓点的素材传进来。
 struct AdjustPositionView: View {
     let spot: Spot
-    let media: MediaItem
+    /// 可切换的素材集合（至少包含当前这条）
+    let medias: [MediaItem]
 
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
 
+    @State private var current: MediaItem
     @State private var pin: CLLocationCoordinate2D
     @State private var saving = false
 
-    init(spot: Spot, media: MediaItem) {
+    init(spot: Spot, media: MediaItem, medias: [MediaItem]? = nil) {
         self.spot = spot
-        self.media = media
+        var list = medias ?? [media]
+        if !list.contains(where: { $0.id == media.id }) { list.insert(media, at: 0) }
+        self.medias = list.isEmpty ? [media] : list
+        _current = State(initialValue: media)
         let lat = media.lat ?? spot.lat ?? 0
         let lng = media.lng ?? spot.lng ?? 0
         _pin = State(initialValue: CLLocationCoordinate2D(latitude: lat, longitude: lng))
@@ -30,22 +38,23 @@ struct AdjustPositionView: View {
 
     private var distance: Int {
         guard let c = center else { return 0 }
-        let a = CLLocation(latitude: c.latitude, longitude: c.longitude)
-        let b = CLLocation(latitude: pin.latitude, longitude: pin.longitude)
-        return Int(a.distance(from: b).rounded())
+        return SpotRules.distanceMeters(c.latitude, c.longitude, pin.latitude, pin.longitude)
     }
 
-    /// 拆分阈值在服务端配置里，默认 150 米；这里按 150 米提示，
-    /// 实际是否拆分以服务端返回为准（保存后会重新拉一次钓点）。
-    private let mergeHint = 150
+    /// 阈值由服务端 `/api/sync/rules` 下发（SyncService 缓存），取不到时是 500 米
+    private var mergeHint: Int { SyncService.shared.mergeMeters }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if medias.count > 1 { mediaStrip }
+
                 ZStack(alignment: .bottom) {
+                    // 换素材时重建地图，让视野重新按这条素材定位
                     AdjustMap(center: center, pin: pin) { c in
                         pin = c
                     }
+                    .id(current.key)
                     .ignoresSafeArea(edges: .bottom)
 
                     Text("拖动大头针到素材真实位置")
@@ -74,7 +83,7 @@ struct AdjustPositionView: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            if let la = media.lat, let ln = media.lng {
+                            if let la = current.lat, let ln = current.lng {
                                 pin = CLLocationCoordinate2D(latitude: la, longitude: ln)
                             } else if let c = center {
                                 pin = c
@@ -114,7 +123,7 @@ struct AdjustPositionView: View {
                 .background(Color.white)
             }
             .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("微调位置")
+            .navigationTitle("坐标调整")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -125,6 +134,107 @@ struct AdjustPositionView: View {
         }
     }
 
+    // MARK: - 素材条
+
+    /// 一个钓点里往往有十几条素材，漂移的通常只是其中几条：先选素材，再拖针
+    private var mediaStrip: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(Array(medias.enumerated()), id: \.element.key) { i, m in
+                            Button { pick(m) } label: {
+                                ZStack(alignment: .topLeading) {
+                                    RemoteImage(path: m.thumbPath, localPath: m.localPoster)
+                                        .frame(width: 46, height: 46)
+                                        .clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(m.id == current.id ? Theme.primary : Color.clear, lineWidth: 2)
+                                        )
+
+                                    Text("\(i + 1)")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Color.black.opacity(0.5))
+                                        .clipShape(Capsule())
+                                        .padding(3)
+
+                                    if m.lat == nil {
+                                        Image(systemName: "exclamationmark")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 13, height: 13)
+                                            .background(Theme.danger)
+                                            .clipShape(Circle())
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                                            .padding(3)
+                                    }
+
+                                    if m.isVideo {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 7, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 13, height: 13)
+                                            .background(Color.black.opacity(0.5))
+                                            .clipShape(Circle())
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                            .padding(3)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .id(m.key)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                .onAppear { proxy.scrollTo(current.key, anchor: .center) }
+            }
+
+            Divider().overlay(Theme.line)
+
+            HStack(spacing: 5) {
+                Text("第 \(indexOfCurrent + 1)/\(medias.count) 项")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                if let t = current.title, !t.isEmpty {
+                    Text("· \(t)")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Theme.ink2)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if current.lat == nil {
+                    Text("原文件没有坐标")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Theme.danger)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Color.white)
+        }
+        .background(Color.white)
+    }
+
+    private var indexOfCurrent: Int {
+        medias.firstIndex(where: { $0.id == current.id }) ?? 0
+    }
+
+    private func pick(_ m: MediaItem) {
+        guard m.id != current.id else { return }
+        current = m
+        let lat = m.lat ?? spot.lat ?? 0
+        let lng = m.lng ?? spot.lng ?? 0
+        pin = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+    }
+
+
     private func save() async {
         saving = true
         defer { saving = false }
@@ -132,17 +242,23 @@ struct AdjustPositionView: View {
 
         // 本地优先：先落本地队列，界面立刻按新坐标算距离；断网也不会丢
         var queued = false
-        if let uuid = media.uuid, !uuid.isEmpty {
+        if let uuid = current.uuid, !uuid.isEmpty {
             _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: target)
             app.applySyncResult()
             queued = true
         }
 
         do {
-            let r: MoveMediaResponse = try await APIClient.shared.patch("/api/media/\(media.id)", json: target)
+            let r: MoveMediaResponse = try await APIClient.shared.patch("/api/media/\(current.id)", json: target)
             await app.loadSpots()
             await app.refreshSpot(spot.id)
-            app.showToast(r.split == true ? "超出范围，已拆分到新钓点" : "位置已保存")
+            if r.split == true {
+                app.showToast("超出范围，已拆分到新钓点")
+            } else if r.moved == true {
+                app.showToast("这个钓点只有这一项素材，钓点位置已一并更新")
+            } else {
+                app.showToast("位置已保存")
+            }
             dismiss()
         } catch {
             if queued {

@@ -285,6 +285,10 @@ enum SpotSort: String, CaseIterable, Identifiable {
 struct MoveMediaResponse: Codable {
     let ok: Bool?
     let split: Bool?
+    /// 钓点里只有这一条素材时服务端不拆，直接整体挪钓点
+    let moved: Bool?
+    let newSpotId: Int?
+    let newSpotName: String?
     let distance: Double?
     let spotLat: Double?
     let spotLng: Double?

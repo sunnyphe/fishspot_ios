@@ -178,7 +178,7 @@ struct SpotDetailView: View {
                     Button {
                         route = .adjust(spot, c)
                     } label: {
-                        Label("微调当前素材位置", systemImage: "scope")
+                        Label("调整当前素材坐标", systemImage: "mappin.and.ellipse")
                     }
                 }
                 Divider()
@@ -687,7 +687,7 @@ struct SpotDetailView: View {
                 Task { await app.setMediaNote(m, in: s, note: note) }
             }
         case .adjust(let s, let m):
-            AdjustPositionView(spot: s, media: m)
+            AdjustPositionView(spot: s, media: m, medias: s.items)
         }
     }
 
