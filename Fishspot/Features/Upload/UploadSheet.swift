@@ -198,11 +198,26 @@ struct UploadSheet: View {
             importing = false
             selection = []
         }
+        let existedUuids = Set(app.spots.compactMap { $0.uuid })
+        // 去重：本次选择里重复的、以及队列中还没传完的同一条，直接跳过。
+        // 用「大小 + 原始文件名」当指纹——同一张照片重复选中时这两项必然相同，
+        // 不同照片撞上的概率极低，且不需要为每条素材先算一遍全文件哈希。
+        var seenSigs = Set(UploadManager.shared.tasks.filter { !$0.status.isFinished }
+            .map { "\($0.size)-\($0.displayName)" })
+        var duplicates = 0
         var batch: [PickedMedia] = []
         var noGps = 0
         for item in picked {
             let label = "\(mgr.tasks.count + batch.count + 1)"
             guard var media = await MediaImporter.load(item, displayName: "素材 \(label)") else { continue }
+            let sig = "\(media.size)-\(media.displayName)"
+            if seenSigs.contains(sig) {
+                duplicates += 1
+                // 临时副本没用了，删掉免得白占几百 MB
+                try? FileManager.default.removeItem(at: media.url)
+                continue
+            }
+            seenSigs.insert(sig)
             // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
             // 这一步不等上传完成，所以相册里立刻就能看到这个钓点；
             // 新建时名字取地名（区+街道），与服务端入库时同一个来源（/api/geo/reverse）。
@@ -216,19 +231,32 @@ struct UploadSheet: View {
             batch.append(media)
         }
         guard !batch.isEmpty else {
-            app.showToast("没能读取到这些素材，请重试")
+            app.showToast(duplicates > 0
+                          ? "这 \(duplicates) 项之前导入过，已跳过"
+                          : "没能读取到这些素材，请重试")
             return
         }
         mgr.enqueue(batch, species: species.trimmingCharacters(in: .whitespaces),
                     note: note.trimmingCharacters(in: .whitespaces))
         app.applySyncResult()
+        // 本次导入新建了哪些钓点：置顶 + 打「新建」角标，并优先用它做提示
+        let created = app.spots.filter { s in
+            guard let u = s.uuid else { return false }
+            return !existedUuids.contains(u)
+        }
+        for s in created { app.markFreshSpot(s.key) }
         if noGps > 0 {
             app.showToast("\(batch.count - noGps) 项已归入钓点；\(noGps) 项没有定位信息，服务端会拒收")
         } else if batch.count == 1, let uuid = batch[0].spotUuid,
                   let spot = app.spots.first(where: { $0.uuid == uuid }) {
-            app.showToast("已归入「\(spot.name)」")
+            app.showToast(created.contains(where: { $0.uuid == uuid })
+                          ? "已新建钓点「\(spot.name)」"
+                          : "已归入「\(spot.name)」")
         } else {
             app.showToast("已归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点，开始上传")
+        }
+        if duplicates > 0 {
+            app.showToast("已跳过 \(duplicates) 项重复素材")
         }
         species = ""
         note = ""

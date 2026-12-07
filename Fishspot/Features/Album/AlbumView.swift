@@ -25,37 +25,87 @@ struct AlbumView: View {
             .background(Theme.bg)
             .zIndex(1)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if app.loading && app.spots.isEmpty {
-                        ProgressView()
-                            .tint(Theme.primary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
-                    } else if app.filteredSpots.isEmpty {
-                        emptyView
-                    } else if app.listMode {
-                        LazyVStack(spacing: 9) {
-                            ForEach(app.filteredSpots, id: \.key) { spot in
-                                SpotCard(spot: spot, listMode: true, namespace: namespace)
-                                    .onTapGesture { open(spot) }
-                            }
-                        }
-                    } else {
-                        LazyVGrid(columns: cols, spacing: 12) {
-                            ForEach(app.filteredSpots, id: \.key) { spot in
-                                SpotCard(spot: spot, listMode: false, namespace: namespace)
-                                    .onTapGesture { open(spot) }
-                            }
+            if app.albumLayout == .grid {
+                gridScroll
+            } else {
+                // 列表形态用原生 List：左滑删除、右滑加星都走系统 swipeActions，
+                // 手势与回弹由系统负责，比自己在 LazyVStack 上搓 DragGesture 稳。
+                rowList
+            }
+        }
+    }
+
+    private var gridScroll: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                if app.loading && app.spots.isEmpty {
+                    ProgressView()
+                        .tint(Theme.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                } else if app.filteredSpots.isEmpty {
+                    emptyView
+                } else {
+                    LazyVGrid(columns: cols, spacing: 12) {
+                        ForEach(app.filteredSpots, id: \.key) { spot in
+                            SpotCard(spot: spot, layout: .grid, namespace: namespace)
+                                .onTapGesture { open(spot) }
                         }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 2)
-                .padding(.bottom, 28)
             }
-            .refreshable { await app.loadSpots() }
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 28)
         }
+        .refreshable { await app.loadSpots() }
+    }
+
+    private var rowList: some View {
+        List {
+            if app.loading && app.spots.isEmpty {
+                ProgressView()
+                    .tint(Theme.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 50)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else if app.filteredSpots.isEmpty {
+                emptyView
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            } else {
+                ForEach(app.filteredSpots, id: \.key) { spot in
+                    SpotCard(spot: spot, layout: app.albumLayout, namespace: namespace)
+                        .contentShape(Rectangle())
+                        .onTapGesture { open(spot) }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4.5, leading: 12, bottom: 4.5, trailing: 12))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                Task { await app.deleteSpot(spot) }
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                        // 未加星时才提供「右滑加星」；已加星的取消入口在行右侧实心星上
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            if !spot.starOn {
+                                Button {
+                                    Task { await app.toggleStar(spot) }
+                                } label: {
+                                    Label("星标", systemImage: "star")
+                                }
+                                .tint(Theme.accent)
+                            }
+                        }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .refreshable { await app.loadSpots() }
     }
 
     // MARK: - 工具行
@@ -89,34 +139,28 @@ struct AlbumView: View {
                     .stroke(Theme.line, lineWidth: 1)
             )
 
-            HStack(spacing: 2) {
-                viewToggle(list: false, icon: "square.grid.2x2")
-                viewToggle(list: true, icon: "list.bullet")
+            // 展示方式收进一个按钮：点开后三选一（网格 / 图文列表 / 列表）
+            Menu {
+                ForEach(AlbumLayout.allCases) { l in
+                    Button {
+                        app.setAlbumLayout(l)
+                    } label: {
+                        Label(l.label, systemImage: app.albumLayout == l ? "checkmark" : l.icon)
+                    }
+                }
+            } label: {
+                Image(systemName: app.albumLayout.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Theme.primaryDark)
+                    .frame(width: 38, height: 36)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke(Theme.line, lineWidth: 1)
+                    )
             }
-            .padding(2)
-            .background(Color.white)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(Theme.line, lineWidth: 1)
-            )
         }
-    }
-
-    private func viewToggle(list: Bool, icon: String) -> some View {
-        let active = app.listMode == list
-        return Button {
-            app.listMode = list
-            UserDefaults.standard.set(list, forKey: "fs_albumList")
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(active ? .white : Theme.ink2)
-                .frame(width: 32, height: 34)
-                .background(active ? Theme.primary : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - 筛选
@@ -217,12 +261,16 @@ struct AlbumView: View {
 
 struct SpotCard: View {
     let spot: Spot
-    let listMode: Bool
+    let layout: AlbumLayout
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
 
     var body: some View {
-        if listMode { listBody } else { gridBody }
+        switch layout {
+        case .grid: gridBody
+        case .list: listBody
+        case .text: textBody
+        }
     }
 
     private var gridBody: some View {
@@ -238,6 +286,8 @@ struct SpotCard: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                freshBadge
 
                 if !spot.speciesList.isEmpty || (spot.starredMedia ?? 0) > 0 {
                     HStack(spacing: 5) {
@@ -284,6 +334,7 @@ struct SpotCard: View {
                     .foregroundColor(Theme.ink)
                     .lineLimit(1)
                 HStack(spacing: 5) {
+                    freshBadge
                     ForEach(spot.speciesList.prefix(2), id: \.self) { sp in
                         Text(sp)
                             .font(.system(size: 10.5))
@@ -303,14 +354,17 @@ struct SpotCard: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 8) {
-                Button {
-                    Task { await app.toggleStar(spot) }
-                } label: {
-                    Image(systemName: spot.starOn ? "star.fill" : "star")
-                        .font(.system(size: 14))
-                        .foregroundColor(spot.starOn ? Theme.accent : Theme.ink2.opacity(0.5))
+                // 未加星时不显示空心星：行内一个空星标只是噪音，加星入口放在「右滑」
+                if spot.starOn {
+                    Button {
+                        Task { await app.toggleStar(spot) }
+                    } label: {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 HStack(spacing: 3) {
                     Image(systemName: "photo")
@@ -330,6 +384,57 @@ struct SpotCard: View {
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: Theme.ink.opacity(0.07), radius: 7, x: 0, y: 3)
+    }
+
+    /// 纯文本列表：没有封面、没有拍摄时间，只留名称与素材数
+    private var textBody: some View {
+        HStack(spacing: 10) {
+            Text(spot.name)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(Theme.ink)
+                .lineLimit(1)
+
+            freshBadge
+
+            Spacer(minLength: 6)
+
+            if spot.starOn {
+                Button {
+                    Task { await app.toggleStar(spot) }
+                } label: {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 3) {
+                Image(systemName: "photo")
+                    .font(.system(size: 9.5))
+                Text("\(spot.count)")
+                    .font(.system(size: 10.5))
+            }
+            .foregroundColor(Theme.ink2)
+        }
+        .padding(.horizontal, 13)
+        .frame(height: 52)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: Theme.ink.opacity(0.06), radius: 6, x: 0, y: 2)
+    }
+
+    /// 刚导入新建的钓点打个「新建」角标（5 分钟内有效）
+    @ViewBuilder private var freshBadge: some View {
+        if app.isFreshSpot(spot) {
+            Text("新建")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Theme.primary)
+                .clipShape(Capsule())
+        }
     }
 
     private var cover: some View {

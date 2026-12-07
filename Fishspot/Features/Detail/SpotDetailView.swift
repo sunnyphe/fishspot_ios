@@ -19,6 +19,9 @@ struct SpotDetailView: View {
     @State private var showMapAppChoice = false
     /// 当前这条素材是不是在展示「原图」（本机压缩版 → 服务器原片）
     @State private var showOriginal = false
+    /// 边缘右滑返回：跟手位移与「是否从边缘起手」的标记
+    @State private var edgeDX: CGFloat = 0
+    @State private var edgeDragging = false
 
     private var medias: [MediaItem] { spot.items }
     private var current: MediaItem? {
@@ -70,6 +73,10 @@ struct SpotDetailView: View {
             }
             Button("取消", role: .cancel) {}
         }
+        // 详情是 overlay 而不是 NavigationStack push，没有系统自带的 interactivePopGesture，
+        // 这里补一个等效手势：从左边缘起手往右拖，跟手位移，超过阈值松手即退出。
+        .offset(x: edgeDX)
+        .simultaneousGesture(edgeBackGesture)
         .task {
             // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
             // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
@@ -89,6 +96,27 @@ struct SpotDetailView: View {
     }
 
     // MARK: - 顶栏
+
+    /// 左边缘右滑退出。限制起手区域（x < 44）并把手势设为同时识别，
+    /// 避免和主图左右翻页抢手势。
+    private var edgeBackGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { v in
+                if !edgeDragging, v.startLocation.x < 44, v.translation.width > 0 {
+                    edgeDragging = true
+                }
+                guard edgeDragging else { return }
+                edgeDX = max(0, v.translation.width)
+            }
+            .onEnded { v in
+                guard edgeDragging else { return }
+                edgeDragging = false
+                if v.translation.width > 110 || v.predictedEndTranslation.width > 200 {
+                    app.openedSpot = nil
+                }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { edgeDX = 0 }
+            }
+    }
 
     private var header: some View {
         HStack(spacing: 10) {

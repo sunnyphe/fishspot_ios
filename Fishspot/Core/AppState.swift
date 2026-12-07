@@ -6,6 +6,32 @@ enum MainTab: String, CaseIterable {
     case map = "地图"
 }
 
+/// 相册展示方式：网格 / 图文列表 / 列表（纯文本，无封面）
+enum AlbumLayout: String, CaseIterable, Identifiable {
+    case grid, list, text
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .grid: return "网格"
+        case .list: return "图文列表"
+        case .text: return "列表"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .grid: return "square.grid.2x2"
+        case .list: return "rectangle.grid.1x2"
+        case .text: return "list.bullet"
+        }
+    }
+
+    /// 列表形态（支持左右滑的两种）
+    var isRow: Bool { self != .grid }
+}
+
 struct SimpleOK: Codable {
     let ok: Bool?
 }
@@ -18,11 +44,20 @@ final class AppState: ObservableObject {
     @Published var facets: [SpeciesFacet] = []
     @Published var query: String = ""
     @Published var filter: String = "全部"
-    @Published var listMode: Bool = false
+    /// 相册展示方式：网格 / 图文列表 / 列表。旧版本只存了布尔 `fs_albumList`，这里做一次迁移
+    @Published var albumLayout: AlbumLayout = {
+        if let raw = UserDefaults.standard.string(forKey: "fs_albumLayout"),
+           let v = AlbumLayout(rawValue: raw) { return v }
+        return UserDefaults.standard.bool(forKey: "fs_albumList") ? .list : .grid
+    }()
     /// 排序：与网页 `?sort=` 三档一致，本地生效（列表已全量加载，切排序不必再打接口）
     @Published var sort: SpotSort = SpotSort(rawValue: UserDefaults.standard.string(forKey: "fs_sort") ?? "") ?? .latest
     /// 鱼种候选（接口按「最近使用」+「常见鱼种」给，不本地过滤）
     @Published var speciesCandidates: [SpeciesItem] = []
+    /// 刚导入新建的钓点（Spot.key）：临时置顶并打「新建」角标，5 分钟后自动失效
+    @Published var freshSpotKeys: [String] = []
+    private var freshStamp = Date.distantPast
+
     @Published var tab: MainTab = .album
     @Published var isBooting = true
     @Published var loading = false
@@ -71,8 +106,7 @@ final class AppState: ObservableObject {
         ["全部", "星标"] + facets.map { $0.name }
     }
 
-    var filteredSpots: [Spot] {
-        var list = spots
+    var filteredSpots: [Spot] {        var list = spots
         if filter == "星标" {
             list = list.filter { $0.starOn || (($0.starredMedia ?? 0) > 0) }
         } else if filter != "全部" {
@@ -90,7 +124,29 @@ final class AppState: ObservableObject {
                 return hay.joined(separator: " ").lowercased().contains(q)
             }
         }
-        return sorted(list)
+        var out = sorted(list)
+        // 本次导入新建的钓点临时置顶：用户刚导完就能在第一条看到「东西进到哪了」
+        let fresh = Set(activeFreshKeys)
+        if !fresh.isEmpty {
+            let head = out.filter { fresh.contains($0.key) }
+            if !head.isEmpty { out = head + out.filter { !fresh.contains($0.key) } }
+        }
+        return out
+    }
+
+    /// 有效的新建标记（超过 5 分钟自动失效，避免长期打乱排序）
+    private var activeFreshKeys: [String] {
+        guard Date().timeIntervalSince(freshStamp) < 300 else { return [] }
+        return freshSpotKeys
+    }
+
+    func markFreshSpot(_ key: String) {
+        freshStamp = Date()
+        if !freshSpotKeys.contains(key) { freshSpotKeys.append(key) }
+    }
+
+    func isFreshSpot(_ spot: Spot) -> Bool {
+        activeFreshKeys.contains(spot.key)
     }
 
     /// 与服务端 `/api/spots` 的 sort 规则一致；Swift 的 sort 不稳定，
@@ -120,6 +176,12 @@ final class AppState: ObservableObject {
         guard sort != next else { return }
         sort = next
         UserDefaults.standard.set(next.rawValue, forKey: "fs_sort")
+    }
+
+    func setAlbumLayout(_ next: AlbumLayout) {
+        guard albumLayout != next else { return }
+        albumLayout = next
+        UserDefaults.standard.set(next.rawValue, forKey: "fs_albumLayout")
     }
 
     // MARK: - 生命周期
