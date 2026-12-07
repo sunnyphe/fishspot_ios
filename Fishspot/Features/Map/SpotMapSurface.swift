@@ -22,6 +22,26 @@ final class SpotAnnotation: NSObject, MKAnnotation {
     }
 }
 
+/// 调整素材坐标时叠在地图上的可拖拽大头针
+final class MapAdjustPin: NSObject, MKAnnotation {
+    @objc dynamic var coordinate: CLLocationCoordinate2D
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+        super.init()
+    }
+    var title: String? { "素材位置" }
+}
+
+/// 钓点中心：配合阈值圈告诉用户「再远就要拆成新钓点」
+final class MapAdjustCenterPin: NSObject, MKAnnotation {
+    let coordinate: CLLocationCoordinate2D
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+        super.init()
+    }
+    var title: String? { "钓点中心" }
+}
+
 /// 用 MKMapView 而不是 SwiftUI 的 `Map`：
 /// 只有 UIKit 这层能自由切 `mapType`（标准 / 卫星 / 卫星+注记），
 /// SwiftUI 的 MapStyle 里 `.hybrid` 要 iOS 17，`.imagery` 又不带注记。
@@ -34,6 +54,14 @@ struct SpotMapSurface: UIViewRepresentable {
     let focusToken: Int
     /// 居中时铺开的范围（米）：看钓点用 12km，定位到自己用 4km
     var focusSpan: CLLocationDistance = 12000
+    /// 调整素材坐标时，同一张地图上叠加的大头针；nil 表示不在调整态
+    var adjustPin: CLLocationCoordinate2D? = nil
+    /// 钓点中心，用来画阈值圈
+    var adjustCenter: CLLocationCoordinate2D? = nil
+    /// 阈值圈半径（米），来自服务端 mergeMeters
+    var adjustRadius: CLLocationDistance = 500
+    /// 拖动大头针或点地图都会回这里
+    var onAdjustMove: ((CLLocationCoordinate2D) -> Void)? = nil
     let onSelect: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -49,6 +77,13 @@ struct SpotMapSurface: UIViewRepresentable {
         // 授权之后地图上会多一个蓝点，配合右下角「定位到我」用
         mv.showsUserLocation = true
         mv.pointOfInterestFilter = .excludingAll
+
+        // 调整态下点地图任意位置就挪针（手机上比拖拽好按）
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.handleTap(_:)))
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
+        mv.addGestureRecognizer(tap)
         return mv
     }
 
@@ -92,26 +127,115 @@ struct SpotMapSurface: UIViewRepresentable {
             )
         }
 
-        // 选中态高亮（大小与颜色跟随选中）
+        // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
+        syncAdjustLayers(mv, coordinator: context.coordinator)
+
+        // 选中态高亮（大小与颜色跟随选中）；调整中把钓点标记压暗，别抢大头针的视觉
         for case let ann as SpotAnnotation in mv.annotations {
             guard let v = mv.view(for: ann) as? MKMarkerAnnotationView else { continue }
-            let active = ann.spotID == selectedID
+            let active = ann.spotID == selectedID && adjustPin == nil
             v.markerTintColor = active ? UIColor(Theme.primaryDark) : UIColor(Theme.primary)
             v.displayPriority = active ? .required : .defaultHigh
             v.transform = active ? CGAffineTransform(scaleX: 1.15, y: 1.15) : .identity
+            v.alpha = adjustPin == nil ? 1 : (ann.spotID == selectedID ? 0.0 : 0.35)
         }
     }
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    /// 调整态的图层增删都做增量：每帧全删全加会让大头针在拖动时闪烁
+    private func syncAdjustLayers(_ mv: MKMapView, coordinator: Coordinator) {
+        guard let pin = adjustPin else {
+            if let a = coordinator.adjustPinAnnotation {
+                mv.removeAnnotation(a)
+                coordinator.adjustPinAnnotation = nil
+            }
+            if let a = coordinator.adjustCenterAnnotation {
+                mv.removeAnnotation(a)
+                coordinator.adjustCenterAnnotation = nil
+            }
+            if let c = coordinator.adjustCircle {
+                mv.removeOverlay(c)
+                coordinator.adjustCircle = nil
+            }
+            return
+        }
+
+        if let ann = coordinator.adjustPinAnnotation {
+            // 拖拽过程中回调会回写坐标，差值极小就跳过，避免抖动
+            if abs(ann.coordinate.latitude - pin.latitude) > 1e-9
+                || abs(ann.coordinate.longitude - pin.longitude) > 1e-9 {
+                ann.coordinate = pin
+            }
+        } else {
+            let ann = MapAdjustPin(coordinate: pin)
+            coordinator.adjustPinAnnotation = ann
+            mv.addAnnotation(ann)
+        }
+
+        if let center = adjustCenter {
+            if coordinator.adjustCenterAnnotation == nil {
+                let ann = MapAdjustCenterPin(coordinate: center)
+                coordinator.adjustCenterAnnotation = ann
+                mv.addAnnotation(ann)
+            }
+            if coordinator.adjustCircle == nil {
+                let circle = MKCircle(center: center, radius: max(adjustRadius, 10))
+                coordinator.adjustCircle = circle
+                mv.addOverlay(circle)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: SpotMapSurface
         var didCenter = false
         var lastFocusToken = -1
+        var adjustPinAnnotation: MapAdjustPin?
+        var adjustCenterAnnotation: MapAdjustCenterPin?
+        var adjustCircle: MKCircle?
 
         init(_ parent: SpotMapSurface) {
             self.parent = parent
         }
 
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let circle = overlay as? MKCircle {
+                let r = MKCircleRenderer(circle: circle)
+                r.strokeColor = UIColor(Theme.primaryDark).withAlphaComponent(0.7)
+                r.fillColor = UIColor(Theme.primary).withAlphaComponent(0.08)
+                r.lineWidth = 1.5
+                r.lineDashPattern = [6, 5]
+                return r
+            }
+            return MKOverlayRenderer(overlay: overlay)
+        }
+
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let p = annotation as? MapAdjustPin {
+                let id = "map-adjust-pin"
+                let v = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
+                    ?? MKMarkerAnnotationView(annotation: p, reuseIdentifier: id)
+                v.annotation = p
+                v.isDraggable = true
+                v.canShowCallout = false
+                v.markerTintColor = UIColor(Theme.primaryDark)
+                v.glyphImage = UIImage(systemName: "mappin")
+                v.displayPriority = .required
+                v.alpha = 1
+                return v
+            }
+            if annotation is MapAdjustCenterPin {
+                let id = "map-adjust-center"
+                let v = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
+                    ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
+                v.annotation = annotation
+                v.isDraggable = false
+                v.canShowCallout = false
+                v.markerTintColor = UIColor(Theme.ink2)
+                v.glyphImage = UIImage(systemName: "scope")
+                v.displayPriority = .defaultLow
+                return v
+            }
+
             guard let ann = annotation as? SpotAnnotation else { return nil }
             let id = "spot-marker"
             let v = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
@@ -129,9 +253,41 @@ struct SpotMapSurface: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            mapView.deselectAnnotation(view.annotation, animated: false)
+            // 调整中不要再切卡片，否则一个误触点就退出了调整
+            guard parent.adjustPin == nil else { return }
             guard let ann = view.annotation as? SpotAnnotation else { return }
             parent.onSelect(ann.spotID)
-            mapView.deselectAnnotation(view.annotation, animated: false)
+        }
+
+        func mapView(_ mapView: MKMapView, annotationView view: MKAnnotationView,
+                     didChange newState: MKAnnotationView.DragState,
+                     fromOldState oldState: MKAnnotationView.DragState) {
+            guard newState == .ending, let p = view.annotation as? MapAdjustPin else { return }
+            parent.onAdjustMove?(p.coordinate)
+        }
+
+        // MARK: - 点地图挪针
+
+        @objc func handleTap(_ g: UITapGestureRecognizer) {
+            guard parent.adjustPin != nil, let mv = g.view as? MKMapView else { return }
+            parent.onAdjustMove?(mv.convert(g.location(in: mv), toCoordinateFrom: mv))
+        }
+
+        /// 点在大头针上交给拖拽，别被单击手势吞掉；不在调整态时干脆不接收
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard parent.adjustPin != nil, let mv = g.view as? MKMapView else { return false }
+            var node: UIView? = mv.hitTest(touch.location(in: mv), with: nil)
+            while let cur = node {
+                if cur is MKAnnotationView { return false }
+                node = cur.superview
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
     }
 }

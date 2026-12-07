@@ -16,8 +16,8 @@ struct SpotsMapView: View {
     /// 居中时铺开的范围：看钓点 12km，定位到自己 4km
     @State private var focusSpan: CLLocationDistance = 12000
     @State private var showMapAppChoice = false
-    /// 在地图卡片上直接调素材坐标：钓点坐标不可改，改的是它下面每一条素材
-    @State private var adjustSpot: Spot?
+    /// 在地图卡片上就地调素材坐标：不弹新地图，就用当前这张图
+    @State private var adjust: AdjustSession?
     /// 定位到我（只有用户点按钮才请求权限）
     @ObservedObject private var locator = UserLocation.shared
     @State private var showLocationAlert = false
@@ -38,8 +38,16 @@ struct SpotsMapView: View {
                 mapType: satellite ? .hybrid : .standard,
                 focus: focusCoordinate,
                 focusToken: focusToken,
-                focusSpan: focusSpan
+                focusSpan: focusSpan,
+                adjustPin: adjust?.pin,
+                adjustCenter: adjust?.center,
+                adjustRadius: Double(adjust?.mergeMeters ?? 500),
+                onAdjustMove: { c in
+                    guard adjust != nil else { return }
+                    adjust?.pin = c
+                }
             ) { id in
+                guard adjust == nil else { return }
                 guard let spot = pinned.first(where: { $0.id == id }) else { return }
                 withAnimation(.easeOut(duration: 0.18)) { selected = spot }
             }
@@ -53,10 +61,25 @@ struct SpotsMapView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
 
+                if adjust != nil {
+                    HStack {
+                        Text("拖动大头针，或点地图任意位置")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(Theme.ink2)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Capsule())
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                }
+
                 Spacer(minLength: 0)
 
                 // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
-                if app.openedSpot == nil {
+                if app.openedSpot == nil && adjust == nil {
                     HStack {
                         Spacer()
                         locateButton
@@ -66,10 +89,15 @@ struct SpotsMapView: View {
                 }
 
                 if app.openedSpot == nil {
-                    if let spot = selected, !listOpen {
-                        card(spot)
+                    if let sessionBinding: Binding<AdjustSession> = Binding($adjust) {
+                        MapAdjustPanel(session: sessionBinding, onCancel: stopAdjust, onSave: saveAdjust)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        if let spot = selected, !listOpen {
+                            card(spot)
+                        }
+                        listPanel
                     }
-                    listPanel
                 }
             }
         }
@@ -98,27 +126,9 @@ struct SpotsMapView: View {
         .onChange(of: locator.fixToken) { _ in
             if let c = locator.coordinate { center(on: c) }
         }
-        .sheet(item: $adjustSpot, onDismiss: {
-            // 保存后坐标可能变了（甚至拆出了新钓点），刷新并把卡片指向同一条钓点
-            let keep = selected?.id
-            Task {
-                await app.loadSpots()
-                if let keep, let again = app.spots.first(where: { $0.id == keep }) {
-                    selected = again
-                }
-            }
-        }) { spot in
-            Group {
-                if let first = spot.items.first {
-                    AdjustPositionView(spot: spot, media: first, medias: spot.items)
-                        .environmentObject(app)
-                } else {
-                    Text("这个钓点还没有素材")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.ink2)
-                        .padding(30)
-                }
-            }
+        .onChange(of: app.openedSpot?.id) { id in
+            // 进详情页就把调整态收掉，回来时不残留一根没保存的针
+            if id != nil, adjust != nil { stopAdjust() }
         }
     }
 
@@ -238,10 +248,10 @@ struct SpotsMapView: View {
 
                 Spacer(minLength: 4)
 
-                // 发现某个钓点的照片/视频位置不对，就地调，不用先进相册
+                // 发现某个钓点的照片/视频位置不对，就地调，视野不离开当前地图
                 if !spot.items.isEmpty {
                     Button {
-                        adjustSpot = spot
+                        startAdjust(spot)
                     } label: {
                         Image(systemName: "mappin.and.ellipse")
                             .font(.system(size: 14, weight: .medium))
@@ -281,6 +291,61 @@ struct SpotsMapView: View {
         .shadow(color: Theme.ink.opacity(0.14), radius: 12, x: 0, y: 6)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+
+    // MARK: - 就地调整素材坐标
+
+    /// 进入调整态：不新开地图，就在当前这张图上叠针，视野缩到能看清几十米
+    private func startAdjust(_ spot: Spot) {
+        guard let session = AdjustSession(spot: spot) else {
+            app.showToast("这个钓点还没有素材")
+            return
+        }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            adjust = session
+            selected = spot
+            listOpen = false
+        }
+        focusSpan = 900
+        // 底部会被调整条盖住约 170pt：中心点往南让一点，针就落在可见区域中间偏上
+        focusCoordinate = CLLocationCoordinate2D(
+            latitude: session.pin.latitude - 0.2 * focusSpan / 111_000,
+            longitude: session.pin.longitude
+        )
+        focusToken += 1
+    }
+
+    private func stopAdjust() {
+        guard adjust != nil else { return }
+        withAnimation(.easeOut(duration: 0.2)) { adjust = nil }
+    }
+
+    private func saveAdjust() {
+        guard var session = adjust, !session.saving else { return }
+        session.saving = true
+        adjust = session
+
+        let spot = session.spot
+        let media = session.current
+        let pin = session.pin
+        let keep = spot.id
+
+        Task {
+            let r = await MediaPositionSave.run(media: media, pin: pin, spot: spot, app: app)
+            app.showToast(r.message)
+            guard r.ok else {
+                // 没落地就别退出，让用户在同一张图上重试
+                if var again = adjust { again.saving = false; adjust = again }
+                return
+            }
+            stopAdjust()
+            // 坐标变了甚至拆出了新钓点，卡片要指向刷新后的同一条
+            if let again = app.spots.first(where: { $0.id == keep }) {
+                selected = again
+            } else {
+                selected = nil
+            }
+        }
     }
 
     // MARK: - 钓点列表（对应网页侧栏）
@@ -379,6 +444,8 @@ struct SpotsMapView: View {
         Button {
             selected = spot
             if let c = spot.coordinate {
+                // 调整态的 900 米视野别带到下一个钓点
+                focusSpan = 12000
                 focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
                 focusToken += 1
             }

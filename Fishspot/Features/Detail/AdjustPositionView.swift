@@ -238,38 +238,9 @@ struct AdjustPositionView: View {
     private func save() async {
         saving = true
         defer { saving = false }
-        let target = ["lat": pin.latitude, "lng": pin.longitude]
-
-        // 本地优先：先落本地队列，界面立刻按新坐标算距离；断网也不会丢
-        var queued = false
-        if let uuid = current.uuid, !uuid.isEmpty {
-            _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: target)
-            app.applySyncResult()
-            queued = true
-        }
-
-        do {
-            let r: MoveMediaResponse = try await APIClient.shared.patch("/api/media/\(current.id)", json: target)
-            await app.loadSpots()
-            await app.refreshSpot(spot.id)
-            if r.split == true {
-                app.showToast("超出范围，已拆分到新钓点")
-            } else if r.moved == true {
-                app.showToast("这个钓点只有这一项素材，钓点位置已一并更新")
-            } else {
-                app.showToast("位置已保存")
-            }
-            dismiss()
-        } catch {
-            if queued {
-                // 服务端暂时不可达：本地已保存，等同步时补上行
-                app.showToast("已保存到本地，联网后自动同步")
-                Task { await SyncService.shared.syncNow(); app.applySyncResult() }
-                dismiss()
-            } else {
-                app.showToast(error.localizedDescription)
-            }
-        }
+        let r = await MediaPositionSave.run(media: current, pin: pin, spot: spot, app: app)
+        app.showToast(r.message)
+        if r.ok { dismiss() }
     }
 }
 
