@@ -18,6 +18,8 @@ struct SpotsMapView: View {
     @State private var showMapAppChoice = false
     /// 在地图卡片上就地调素材坐标：不弹新地图，就用当前这张图
     @State private var adjust: AdjustSession?
+    /// 进入调整态时让地图只看一眼针在不在屏幕内，变化才触发一次平移
+    @State private var adjustFocusToken = 0
     /// 定位到我（只有用户点按钮才请求权限）
     @ObservedObject private var locator = UserLocation.shared
     @State private var showLocationAlert = false
@@ -42,9 +44,10 @@ struct SpotsMapView: View {
                 adjustPin: adjust?.pin,
                 adjustCenter: adjust?.center,
                 adjustRadius: Double(adjust?.mergeMeters ?? 500),
+                adjustFocusToken: adjustFocusToken,
                 onAdjustMove: { c in
                     guard adjust != nil else { return }
-                    adjust?.pin = c
+                    updateAdjust { $0.pin = c }
                 }
             ) { id in
                 guard adjust == nil else { return }
@@ -89,9 +92,17 @@ struct SpotsMapView: View {
                 }
 
                 if app.openedSpot == nil {
-                    if let sessionBinding: Binding<AdjustSession> = Binding($adjust) {
-                        MapAdjustPanel(session: sessionBinding, onCancel: stopAdjust, onSave: saveAdjust)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    if let session = adjust {
+                        // 传值 + 闭包回写：面板不持有 Binding，
+                        // 退出动画期间 adjust 变成 nil 也不会有强制解包
+                        MapAdjustPanel(
+                            session: session,
+                            onPick: { m in updateAdjust { $0.pick(m) } },
+                            onRestore: { updateAdjust { $0.restore() } },
+                            onCancel: stopAdjust,
+                            onSave: saveAdjust
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
                         if let spot = selected, !listOpen {
                             card(spot)
@@ -295,7 +306,7 @@ struct SpotsMapView: View {
 
     // MARK: - 就地调整素材坐标
 
-    /// 进入调整态：不新开地图，就在当前这张图上叠针，视野缩到能看清几十米
+    /// 进入调整态：不新开地图、也不改缩放，视野完全交给用户
     private func startAdjust(_ spot: Spot) {
         guard let session = AdjustSession(spot: spot) else {
             app.showToast("这个钓点还没有素材")
@@ -306,13 +317,15 @@ struct SpotsMapView: View {
             selected = spot
             listOpen = false
         }
-        focusSpan = 900
-        // 底部会被调整条盖住约 170pt：中心点往南让一点，针就落在可见区域中间偏上
-        focusCoordinate = CLLocationCoordinate2D(
-            latitude: session.pin.latitude - 0.2 * focusSpan / 111_000,
-            longitude: session.pin.longitude
-        )
-        focusToken += 1
+        // 只在针跑到屏幕外时做一次平移（不动跨度），视野本身不缩放
+        adjustFocusToken += 1
+    }
+
+    /// 面板是值语义的：改完整体写回，面板不持有 Binding
+    private func updateAdjust(_ body: (inout AdjustSession) -> Void) {
+        guard var s = adjust else { return }
+        body(&s)
+        adjust = s
     }
 
     private func stopAdjust() {
@@ -321,9 +334,8 @@ struct SpotsMapView: View {
     }
 
     private func saveAdjust() {
-        guard var session = adjust, !session.saving else { return }
-        session.saving = true
-        adjust = session
+        guard let session = adjust, !session.saving else { return }
+        updateAdjust { $0.saving = true }
 
         let spot = session.spot
         let media = session.current
@@ -335,7 +347,7 @@ struct SpotsMapView: View {
             app.showToast(r.message)
             guard r.ok else {
                 // 没落地就别退出，让用户在同一张图上重试
-                if var again = adjust { again.saving = false; adjust = again }
+                updateAdjust { $0.saving = false }
                 return
             }
             stopAdjust()
@@ -444,7 +456,7 @@ struct SpotsMapView: View {
         Button {
             selected = spot
             if let c = spot.coordinate {
-                // 调整态的 900 米视野别带到下一个钓点
+                // 回到看钓点的常规视野（「定位到我」会把跨度压到 4km）
                 focusSpan = 12000
                 focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
                 focusToken += 1

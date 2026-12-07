@@ -102,8 +102,15 @@ enum MediaPositionSave {
 
 /// 地图页底部就地调整条：素材缩略条 + 距离提示 + 恢复/保存。
 /// 与详情页的整页版相比更紧凑——它要和地图同屏，不能吃掉半个屏幕。
+///
+/// 这里**刻意不用 `@Binding`**：面板是靠 `if let adjust` 挂在父视图上的，
+/// 退出时 `adjust` 先变 nil、面板还要做 0.2 秒退场动画，
+/// 期间任何一次 body 求值去读 `Binding<AdjustSession?>` 的强制解包就会闪退
+/// （`Binding($optional)` 的 getter 是 `value!`）。传值 + 闭包回写没有这个问题。
 struct MapAdjustPanel: View {
-    @Binding var session: AdjustSession
+    let session: AdjustSession
+    let onPick: (MediaItem) -> Void
+    let onRestore: () -> Void
     let onCancel: () -> Void
     let onSave: () -> Void
 
@@ -157,7 +164,7 @@ struct MapAdjustPanel: View {
                     ForEach(Array(session.medias.enumerated()), id: \.element.key) { i, m in
                         Button {
                             guard m.id != session.current.id else { return }
-                            session.pick(m)
+                            onPick(m)
                         } label: {
                             ZStack(alignment: .topLeading) {
                                 RemoteImage(path: m.thumbPath, localPath: m.localPoster)
@@ -242,7 +249,7 @@ struct MapAdjustPanel: View {
     private var actions: some View {
         HStack(spacing: 8) {
             Button {
-                session.restore()
+                onRestore()
             } label: {
                 Text("恢复原坐标")
                     .font(.system(size: 13))

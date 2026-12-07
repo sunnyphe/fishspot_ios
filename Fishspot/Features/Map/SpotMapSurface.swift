@@ -60,6 +60,8 @@ struct SpotMapSurface: UIViewRepresentable {
     var adjustCenter: CLLocationCoordinate2D? = nil
     /// 阈值圈半径（米），来自服务端 mergeMeters
     var adjustRadius: CLLocationDistance = 500
+    /// 进入调整态时自增一次：只在针不在屏幕内时平移地图（绝不改缩放）
+    var adjustFocusToken: Int = 0
     /// 拖动大头针或点地图都会回这里
     var onAdjustMove: ((CLLocationCoordinate2D) -> Void)? = nil
     let onSelect: (Int) -> Void
@@ -130,6 +132,17 @@ struct SpotMapSurface: UIViewRepresentable {
         // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
         syncAdjustLayers(mv, coordinator: context.coordinator)
 
+        // 进入调整态时若针落在屏幕外，只平移过去（保持用户当前的缩放级别）
+        if let pin = adjustPin, context.coordinator.lastAdjustFocusToken != adjustFocusToken {
+            context.coordinator.lastAdjustFocusToken = adjustFocusToken
+            let rect = mv.visibleMapRect
+            // 中间安全区之外才动，避免刚进来就跳一下
+            let safe = rect.insetBy(dx: rect.size.width * 0.06, dy: rect.size.height * 0.14)
+            if !safe.contains(MKMapPoint(pin)) {
+                mv.setCenter(pin, animated: true)
+            }
+        }
+
         // 选中态高亮（大小与颜色跟随选中）；调整中把钓点标记压暗，别抢大头针的视觉
         for case let ann as SpotAnnotation in mv.annotations {
             guard let v = mv.view(for: ann) as? MKMarkerAnnotationView else { continue }
@@ -189,6 +202,7 @@ struct SpotMapSurface: UIViewRepresentable {
         var parent: SpotMapSurface
         var didCenter = false
         var lastFocusToken = -1
+        var lastAdjustFocusToken = -1
         var adjustPinAnnotation: MapAdjustPin?
         var adjustCenterAnnotation: MapAdjustCenterPin?
         var adjustCircle: MKCircle?
