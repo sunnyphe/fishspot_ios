@@ -280,16 +280,20 @@ private struct AdjustMap: UIViewRepresentable {
         mv.mapType = .standard
 
         if let c = center {
-            mv.addAnnotation(CenterPin(coordinate: c))
-            mv.addAnnotation(AdjustPin(coordinate: pin))
+            // 库里是 WGS-84，地图底图是 GCJ-02，上图标前先纠偏
+            let mapC = ChinaCoord.toMap(c)
+            let mapPin = ChinaCoord.toMap(pin)
+            mv.addAnnotation(CenterPin(coordinate: mapC))
+            mv.addAnnotation(AdjustPin(coordinate: mapPin))
             mv.setRegion(
-                MKCoordinateRegion(center: c, latitudinalMeters: 900, longitudinalMeters: 900),
+                MKCoordinateRegion(center: mapC, latitudinalMeters: 900, longitudinalMeters: 900),
                 animated: false
             )
         } else {
-            mv.addAnnotation(AdjustPin(coordinate: pin))
+            let mapPin = ChinaCoord.toMap(pin)
+            mv.addAnnotation(AdjustPin(coordinate: mapPin))
             mv.setRegion(
-                MKCoordinateRegion(center: pin, latitudinalMeters: 900, longitudinalMeters: 900),
+                MKCoordinateRegion(center: mapPin, latitudinalMeters: 900, longitudinalMeters: 900),
                 animated: false
             )
         }
@@ -300,10 +304,11 @@ private struct AdjustMap: UIViewRepresentable {
     func updateUIView(_ mv: MKMapView, context: Context) {
         context.coordinator.parent = self
         // 外部改了 pin（恢复原坐标）时同步到地图，拖动过程中不回写，避免抖动
+        let mapPin = ChinaCoord.toMap(pin)
         for case let ann as AdjustPin in mv.annotations {
-            if abs(ann.coordinate.latitude - pin.latitude) > 1e-9
-                || abs(ann.coordinate.longitude - pin.longitude) > 1e-9 {
-                ann.coordinate = pin
+            if abs(ann.coordinate.latitude - mapPin.latitude) > 1e-9
+                || abs(ann.coordinate.longitude - mapPin.longitude) > 1e-9 {
+                ann.coordinate = mapPin
             }
         }
     }
@@ -348,7 +353,7 @@ private struct AdjustMap: UIViewRepresentable {
                      didChange newState: MKAnnotationView.DragState,
                      fromOldState oldState: MKAnnotationView.DragState) {
             guard newState == .ending, let p = view.annotation as? AdjustPin else { return }
-            parent.onMove(p.coordinate)
+            parent.onMove(ChinaCoord.fromMap(p.coordinate))
         }
     }
 }

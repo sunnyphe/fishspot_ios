@@ -186,13 +186,15 @@ struct SpotsMapView: View {
     }
 
     /// 把视野移到某个坐标；顺手收掉旧的选中卡片与列表，免得挡住地图
+    /// 入参是 CLLocationManager 的坐标：在大陆它已经是 GCJ-02，
+    /// 先折回 WGS-84 再交给地图层（地图层统一做 WGS→GCJ），避免二次偏移。
     private func center(on coordinate: CLLocationCoordinate2D) {
         withAnimation(.easeOut(duration: 0.2)) {
             selected = nil
             listOpen = false
         }
         focusSpan = 4000
-        focusCoordinate = coordinate
+        focusCoordinate = ChinaCoord.wgsFromDevice(coordinate)
         focusToken += 1
     }
 

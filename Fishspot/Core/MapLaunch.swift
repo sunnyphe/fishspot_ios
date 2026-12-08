@@ -31,22 +31,24 @@ enum MapLauncher {
     /// 少一处配置也不会出现「点了没反应」。
     static func navigate(_ app: MapApp, lat: Double, lng: Double, name: String) {
         let label = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        // 库里存 WGS-84；高德与苹果地图在国内都按 GCJ-02 解析，不转会导到 500 米外
+        let (gLat, gLng) = ChinaCoord.wgs2gcj(lat, lng)
 
         switch app {
         case .amap:
-            let scheme = "iosamap://path?sourceApplication=fishspot&dlat=\(lat)&dlon=\(lng)&dname=\(label)&dev=0&t=0"
+            let scheme = "iosamap://path?sourceApplication=fishspot&dlat=\(gLat)&dlon=\(gLng)&dname=\(label)&dev=0&t=0"
             if let u = URL(string: scheme), UIApplication.shared.canOpenURL(u) {
                 UIApplication.shared.open(u)
                 return
             }
             // 注意高德 H5 的坐标顺序是「经度,纬度」
-            let web = "https://uri.amap.com/navigation?to=\(lng),\(lat),\(label)&mode=car&policy=1&coordinate=gaode&callnative=1&src=fishspot"
+            let web = "https://uri.amap.com/navigation?to=\(gLng),\(gLat),\(label)&mode=car&policy=1&coordinate=gaode&callnative=1&src=fishspot"
             if let u = URL(string: web) {
                 UIApplication.shared.open(u)
             }
 
         case .apple:
-            let s = "http://maps.apple.com/?daddr=\(lat),\(lng)&dirflg=d&q=\(label)"
+            let s = "http://maps.apple.com/?daddr=\(gLat),\(gLng)&dirflg=d&q=\(label)"
             if let u = URL(string: s) {
                 UIApplication.shared.open(u)
             }

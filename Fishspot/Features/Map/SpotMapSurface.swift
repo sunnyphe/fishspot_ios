@@ -18,7 +18,8 @@ final class SpotAnnotation: NSObject, MKAnnotation {
         subtitle = spot.place
         count = spot.count
         hasVideo = spot.hasVideoFlag
-        coordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
+        // 库里存的是 WGS-84，底图是 GCJ-02，不转的话针会偏出去约 500 米
+        coordinate = ChinaCoord.toMap(lat: c.0, lng: c.1)
     }
 }
 
@@ -132,7 +133,7 @@ struct SpotMapSurface: UIViewRepresentable {
             context.coordinator.lastFocusToken = focusToken
             context.coordinator.didCenter = true
             mv.setRegion(
-                MKCoordinateRegion(center: f, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
+                MKCoordinateRegion(center: ChinaCoord.toMap(f), latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
                 animated: true
             )
         }
@@ -154,14 +155,15 @@ struct SpotMapSurface: UIViewRepresentable {
 
         // 刚保存成功的位置：绿色对勾针，停一会儿再消失，避免针一撤就像「弹回原处」
         if let sp = savedPin {
+            let mapSp = ChinaCoord.toMap(sp)
             let cur = context.coordinator.savedPinAnnotation
             let same = cur.map {
-                abs($0.coordinate.latitude - sp.latitude) <= 1e-9
-                    && abs($0.coordinate.longitude - sp.longitude) <= 1e-9
+                abs($0.coordinate.latitude - mapSp.latitude) <= 1e-9
+                    && abs($0.coordinate.longitude - mapSp.longitude) <= 1e-9
             } ?? false
             if !same {
                 if let cur = cur { mv.removeAnnotation(cur) }
-                let a = MapSavedPin(coordinate: sp)
+                let a = MapSavedPin(coordinate: mapSp)
                 context.coordinator.savedPinAnnotation = a
                 mv.addAnnotation(a)
             }
@@ -173,11 +175,12 @@ struct SpotMapSurface: UIViewRepresentable {
         // 进入调整态时若针落在屏幕外，只平移过去（保持用户当前的缩放级别）
         if let pin = adjustPin, context.coordinator.lastAdjustFocusToken != adjustFocusToken {
             context.coordinator.lastAdjustFocusToken = adjustFocusToken
+            let mapPin = ChinaCoord.toMap(pin)
             let rect = mv.visibleMapRect
             // 中间安全区之外才动，避免刚进来就跳一下
             let safe = rect.insetBy(dx: rect.size.width * 0.06, dy: rect.size.height * 0.14)
-            if !safe.contains(MKMapPoint(pin)) {
-                mv.setCenter(pin, animated: true)
+            if !safe.contains(MKMapPoint(mapPin)) {
+                mv.setCenter(mapPin, animated: true)
             }
         }
 
@@ -212,24 +215,26 @@ struct SpotMapSurface: UIViewRepresentable {
 
         if let ann = coordinator.adjustPinAnnotation {
             // 拖拽过程中回调会回写坐标，差值极小就跳过，避免抖动
-            if abs(ann.coordinate.latitude - pin.latitude) > 1e-9
-                || abs(ann.coordinate.longitude - pin.longitude) > 1e-9 {
-                ann.coordinate = pin
+            let mapPin = ChinaCoord.toMap(pin)
+            if abs(ann.coordinate.latitude - mapPin.latitude) > 1e-9
+                || abs(ann.coordinate.longitude - mapPin.longitude) > 1e-9 {
+                ann.coordinate = mapPin
             }
         } else {
-            let ann = MapAdjustPin(coordinate: pin)
+            let ann = MapAdjustPin(coordinate: ChinaCoord.toMap(pin))
             coordinator.adjustPinAnnotation = ann
             mv.addAnnotation(ann)
         }
 
         if let center = adjustCenter {
+            let mapCenter = ChinaCoord.toMap(center)
             if coordinator.adjustCenterAnnotation == nil {
-                let ann = MapAdjustCenterPin(coordinate: center)
+                let ann = MapAdjustCenterPin(coordinate: mapCenter)
                 coordinator.adjustCenterAnnotation = ann
                 mv.addAnnotation(ann)
             }
             if coordinator.adjustCircle == nil {
-                let circle = MKCircle(center: center, radius: max(adjustRadius, 10))
+                let circle = MKCircle(center: mapCenter, radius: max(adjustRadius, 10))
                 coordinator.adjustCircle = circle
                 mv.addOverlay(circle)
             }
@@ -329,14 +334,16 @@ struct SpotMapSurface: UIViewRepresentable {
                      didChange newState: MKAnnotationView.DragState,
                      fromOldState oldState: MKAnnotationView.DragState) {
             guard newState == .ending, let p = view.annotation as? MapAdjustPin else { return }
-            parent.onAdjustMove?(p.coordinate)
+            // 地图给的是 GCJ-02，回传给业务层前折回 WGS-84，否则每次拖动都会累积约 500 米的漂移
+            parent.onAdjustMove?(ChinaCoord.fromMap(p.coordinate))
         }
 
         // MARK: - 点地图挪针
 
         @objc func handleTap(_ g: UITapGestureRecognizer) {
             guard parent.adjustPin != nil, let mv = g.view as? MKMapView else { return }
-            parent.onAdjustMove?(mv.convert(g.location(in: mv), toCoordinateFrom: mv))
+            let onMap = mv.convert(g.location(in: mv), toCoordinateFrom: mv)
+            parent.onAdjustMove?(ChinaCoord.fromMap(onMap))
         }
 
         /// 点在大头针上交给拖拽，别被单击手势吞掉；不在调整态时干脆不接收
