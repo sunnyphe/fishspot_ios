@@ -479,7 +479,9 @@ final class UploadManager: ObservableObject {
         if uploadId == nil {
             let s = try await APIClient.shared.resumableInit(
                 filename: snap.name, size: snap.size, species: snap.species, note: snap.note,
-                spotUuid: snap.spotUuid ?? "", mediaUuid: mediaUuid ?? ""
+                spotUuid: snap.spotUuid ?? "", mediaUuid: mediaUuid ?? "",
+                // 服务端拿这个当素材标题，所以必须是相册里的原始文件名
+                displayName: snap.displayName
             )
             uploadId = s.uploadId
             chunkSize = s.chunkSize
