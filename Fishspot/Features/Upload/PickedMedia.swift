@@ -1,5 +1,6 @@
 import CoreTransferable
 import Foundation
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -52,7 +53,11 @@ struct PickedFile: Transferable {
 
 enum MediaImporter {
     /// 把 PhotosPickerItem 变成可入队的素材；失败返回 nil（比如 iCloud 原片没下载下来）
-    static func load(_ item: PhotosPickerItem, displayName: String) async -> PickedMedia? {
+    ///
+    /// `fallbackName` 是拿不到原始文件名时的兜底（「素材 3」）。
+    /// 素材名要跟相册里一致（`IMG_4521.MOV`），所以优先顺着 `itemIdentifier`
+    /// 回查 PHAsset 的资源名——PhotosPicker 本身不把文件名交出来。
+    static func load(_ item: PhotosPickerItem, fallbackName: String) async -> PickedMedia? {
         let declared = item.supportedContentTypes.first
         let isVideo = declared?.conforms(to: .movie) ?? false
 
@@ -73,7 +78,26 @@ enum MediaImporter {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
 
+        let name = await originalFilename(of: item) ?? fallbackName
         return PickedMedia(url: url, ext: ext, mime: mime, isVideo: isVideo,
-                           size: size, displayName: displayName, spotUuid: nil, shotAt: nil)
+                           size: size, displayName: name, spotUuid: nil, shotAt: nil)
+    }
+
+    /// 相册里的原始文件名。没授权读相册或查不到资源时返回 nil，交给调用方兜底。
+    /// PHAsset 查询是同步的，放到后台队列，避免选十几条时卡住主线程。
+    static func originalFilename(of item: PhotosPickerItem) async -> String? {
+        guard let identifier = item.itemIdentifier else { return nil }
+        return await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+                guard let asset = assets.firstObject else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let raw = PHAssetResource.assetResources(for: asset).first?.originalFilename
+                let name = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                cont.resume(returning: name.isEmpty ? nil : name)
+            }
+        }
     }
 }

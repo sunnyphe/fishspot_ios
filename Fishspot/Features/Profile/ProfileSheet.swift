@@ -1,8 +1,10 @@
 import SwiftUI
 
+@MainActor
 struct ProfileSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var mgr = UploadManager.shared
 
     @State private var legalDoc: LegalDoc?
     @State private var confirmLogout = false
@@ -82,6 +84,15 @@ struct ProfileSheet: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
+            // 导入队列放在第一项：它是唯一一个「有活要干」的入口，
+            // 有未完成任务时右侧带角标，一眼能看到还有几条没传完。
+            NavigationLink {
+                ImportQueueView()
+            } label: {
+                rowContent(icon: "arrow.up.circle", title: "导入队列", badge: mgr.badgeText)
+            }
+            .buttonStyle(.plain)
+            divider
             row(icon: "lock.rotation", title: "修改密码") {
                 showPwd = true
             }
@@ -112,26 +123,42 @@ struct ProfileSheet: View {
 
     private func row(icon: String, title: String, danger: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundColor(danger ? Theme.danger : Theme.primary)
-                    .frame(width: 22)
-                Text(title)
-                    .font(.system(size: 14.5))
-                    .foregroundColor(danger ? Theme.danger : Theme.ink)
-                Spacer()
-                if !danger {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Theme.ink2.opacity(0.35))
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 50)
-            .contentShape(Rectangle())
+            rowContent(icon: icon, title: title, danger: danger, chevron: !danger)
         }
         .buttonStyle(.plain)
+    }
+
+    /// 菜单行的外观。抽出来是为了让 NavigationLink 与 Button 共用同一套排版，
+    /// 不然「导入队列」一行会比上下邻居高几像素。
+    private func rowContent(icon: String, title: String, danger: Bool = false,
+                            badge: String? = nil, chevron: Bool = true) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15))
+                .foregroundColor(danger ? Theme.danger : Theme.primary)
+                .frame(width: 22)
+            Text(title)
+                .font(.system(size: 14.5))
+                .foregroundColor(danger ? Theme.danger : Theme.ink)
+            Spacer()
+            if let badge {
+                Text(badge)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(Theme.primary)
+                    .clipShape(Capsule())
+            }
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Theme.ink2.opacity(0.35))
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 50)
+        .contentShape(Rectangle())
     }
 
     private var footer: some View {

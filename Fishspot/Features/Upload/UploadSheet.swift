@@ -1,11 +1,13 @@
+import Photos
 import PhotosUI
 import SwiftUI
 
-/// 上传页。
+/// 导入页。
 ///
-/// 这个视图只是 `UploadManager` 的一层皮：任务、进度、断点全部由管理器持有，
-/// 所以「关闭弹窗」「切到相册页」「App 被划掉再打开」都不影响上传，
-/// 未完成的任务下次启动会自己接着传。
+/// 这一页只做一件事：把相册里选中的素材读出来、认出坐标、归到钓点。
+/// 真正的字节传输交给 `UploadManager` 在后台跑，进度到「我的 → 导入队列」看。
+/// 之所以这么分：用户勾完照片最关心的是「它认得准不准、归到哪个相册」，
+/// 而不是某一条传了百分之几——把字节百分比摆在最显眼的位置只会制造焦虑。
 @MainActor
 struct UploadSheet: View {
     @EnvironmentObject var app: AppState
@@ -16,6 +18,8 @@ struct UploadSheet: View {
     @State private var species = ""
     @State private var note = ""
     @State private var importing = false
+    /// 本次导入的清单：只反映「读坐标 → 归类到钓点」，处理完就自动消失
+    @State private var rows: [ImportRow] = []
 
     var body: some View {
         NavigationStack {
@@ -23,16 +27,14 @@ struct UploadSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     fields
                     picker
-                    if importing { importingHint }
-                    if !mgr.tasks.isEmpty { list }
-                    summary
-                    actions
+                    if !rows.isEmpty { importList }
+                    queueHint
                     hint
                 }
                 .padding(16)
             }
             .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("上传鱼获")
+            .navigationTitle("导入素材")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -90,20 +92,12 @@ struct UploadSheet: View {
         .disabled(importing)
     }
 
-    private var importingHint: some View {
-        HStack(spacing: 8) {
-            ProgressView().scaleEffect(0.7)
-            Text("正在把素材复制到本机队列，稍后自动开始上传")
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2)
-        }
-    }
-
-    private var list: some View {
+    /// 选完立刻出现的清单：一行一条，只讲「坐标认没认出、归到了哪个钓点」
+    private var importList: some View {
         VStack(spacing: 0) {
-            ForEach(mgr.tasks) { task in
-                UploadRow(task: task) { mgr.cancel(task.id) }
-                if task.id != mgr.tasks.last?.id {
+            ForEach(rows) { row in
+                ImportRowView(row: row)
+                if row.id != rows.last?.id {
                     Divider().overlay(Theme.line)
                 }
             }
@@ -113,71 +107,14 @@ struct UploadSheet: View {
     }
 
     @ViewBuilder
-    private var summary: some View {
-        if !mgr.tasks.isEmpty {
-            HStack(spacing: 6) {
-                if mgr.running {
-                    ProgressView().scaleEffect(0.6)
-                    Text("正在上传 · 未完成 \(mgr.pendingCount) 项 · \(Int(mgr.overallProgress * 100))%")
-                } else if mgr.pendingCount > 0 {
-                    Image(systemName: "pause.circle")
-                    Text("\(mgr.pendingCount) 项未完成，等待续传")
-                } else {
-                    Image(systemName: "checkmark.circle")
-                    Text(doneSummary)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 12))
-            .foregroundColor(Theme.ink2)
-        }
-    }
-
-    private var doneSummary: String {
-        let ok = mgr.tasks.filter { $0.status == .ok }.count
-        let dup = mgr.tasks.filter { $0.status == .duplicate }.count
-        let fail = mgr.tasks.filter { $0.status == .failed }.count
-        var text = "成功 \(ok) 项"
-        if dup > 0 { text += "，重复跳过 \(dup) 项" }
-        if fail > 0 { text += "，失败 \(fail) 项" }
-        return text
-    }
-
-    @ViewBuilder
-    private var actions: some View {
-        if mgr.pendingCount > 0 && !mgr.running {
-            Button {
-                mgr.retryAll()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("继续上传（\(mgr.pendingCount) 项）")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(Theme.primary)
-                .foregroundColor(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            }
-        }
-
-        if mgr.finishedCount > 0 && !mgr.running {
-            Button {
-                mgr.clearFinished()
-            } label: {
-                Text("清除已完成记录（\(mgr.finishedCount) 项）")
-                    .font(.system(size: 13))
+    private var queueHint: some View {
+        if mgr.pendingCount > 0 {
+            HStack(spacing: 7) {
+                ProgressView().scaleEffect(0.65)
+                Text("\(mgr.pendingCount) 项正在后台上传，进度见「我的 → 导入队列」")
+                    .font(.system(size: 11.5))
                     .foregroundColor(Theme.ink2)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 38)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Theme.line, lineWidth: 1)
-                    )
+                Spacer(minLength: 0)
             }
         }
     }
@@ -198,75 +135,143 @@ struct UploadSheet: View {
             importing = false
             selection = []
         }
+
+        // 读原始文件名要查相册；没授权时会拿不到，静默请求一次，拒绝就用「素材 N」兜底
+        await ensurePhotoAccess()
+
+        // 先把整批列进清单，勾完立刻能看到有哪几条、每条卡在哪一步
+        var rowIds: [UUID] = []
+        for _ in picked {
+            let row = ImportRow(name: "读取中…")
+            rows.append(row)
+            rowIds.append(row.id)
+        }
+
         let existedUuids = Set(app.spots.compactMap { $0.uuid })
         // 去重：本次选择里重复的、以及队列中还没传完的同一条，直接跳过。
         // 用「大小 + 原始文件名」当指纹——同一张照片重复选中时这两项必然相同，
         // 不同照片撞上的概率极低，且不需要为每条素材先算一遍全文件哈希。
-        var seenSigs = Set(UploadManager.shared.tasks.filter { !$0.status.isFinished }
+        var seenSigs = Set(mgr.tasks.filter { !$0.status.isFinished }
             .map { "\($0.size)-\($0.displayName)" })
-        var duplicates = 0
         var batch: [PickedMedia] = []
+        var rowSpot: [UUID: String?] = [:]
+        var duplicates = 0
         var noGps = 0
-        for item in picked {
-            let label = "\(mgr.tasks.count + batch.count + 1)"
-            guard var media = await MediaImporter.load(item, displayName: "素材 \(label)") else { continue }
+
+        for (index, item) in picked.enumerated() {
+            let rid = rowIds[index]
+            update(rid) { $0.stage = .reading }
+
+            guard var media = await MediaImporter.load(item, fallbackName: "素材 \(index + 1)") else {
+                update(rid) { $0.name = "第 \(index + 1) 项"; $0.stage = .failed("读不出来，原片可能还在 iCloud") }
+                continue
+            }
+            let shownName = media.displayName
+            update(rid) { $0.name = shownName }
+
             let sig = "\(media.size)-\(media.displayName)"
             if seenSigs.contains(sig) {
                 duplicates += 1
                 // 临时副本没用了，删掉免得白占几百 MB
                 try? FileManager.default.removeItem(at: media.url)
+                update(rid) { $0.stage = .failed("之前导入过，已跳过") }
                 continue
             }
             seenSigs.insert(sig)
+
+            update(rid) { $0.stage = .locating }
             // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
-            // 这一步不等上传完成，所以相册里立刻就能看到这个钓点；
-            // 新建时名字取地名（区+街道），与服务端入库时同一个来源（/api/geo/reverse）。
-            if let tag = await GeoReader.read(media.url, isVideo: media.isVideo) {
-                media.shotAt = tag.shotAt
-                media.spotUuid = await SyncService.shared.resolveSpot(
-                    lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
-            } else {
+            // 这一步不等上传完成，所以相册里立刻就能看到这个钓点。
+            guard let tag = await GeoReader.read(media.url, isVideo: media.isVideo) else {
                 noGps += 1
+                update(rid) { $0.stage = .failed("没有定位信息，服务端不收") }
+                continue
             }
+            media.shotAt = tag.shotAt
+            media.spotUuid = await SyncService.shared.resolveSpot(
+                lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
             batch.append(media)
+            rowSpot[rid] = media.spotUuid
         }
+
         guard !batch.isEmpty else {
-            app.showToast(duplicates > 0
-                          ? "这 \(duplicates) 项之前导入过，已跳过"
-                          : "没能读取到这些素材，请重试")
+            if duplicates > 0 {
+                app.showToast("这 \(duplicates) 项之前导入过，已跳过")
+            } else {
+                app.showToast("这些素材没能导入，原因见清单")
+            }
             return
         }
+
         mgr.enqueue(batch, species: species.trimmingCharacters(in: .whitespaces),
                     note: note.trimmingCharacters(in: .whitespaces))
         app.applySyncResult()
-        // 本次导入新建了哪些钓点：置顶 + 打「新建」角标，并优先用它做提示
+        // 本次导入新建了哪些钓点：置顶 + 打「新建」角标
         let created = app.spots.filter { s in
             guard let u = s.uuid else { return false }
             return !existedUuids.contains(u)
         }
         for s in created { app.markFreshSpot(s.key) }
-        if noGps > 0 {
-            app.showToast("\(batch.count - noGps) 项已归入钓点；\(noGps) 项没有定位信息，服务端会拒收")
-        } else if batch.count == 1, let uuid = batch[0].spotUuid,
-                  let spot = app.spots.first(where: { $0.uuid == uuid }) {
-            app.showToast(created.contains(where: { $0.uuid == uuid })
-                          ? "已新建钓点「\(spot.name)」"
-                          : "已归入「\(spot.name)」")
+
+        // 归类完成。钓点名字要等上面 applySyncResult 之后才查得到，所以放到这里统一回填
+        var finished: [UUID] = []
+        for (rid, uuid) in rowSpot {
+            let name = uuid.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name } ?? ""
+            update(rid) { $0.stage = .done(name.isEmpty ? "已加入导入队列" : "已归入「\(name)」") }
+            finished.append(rid)
+        }
+
+        var tip: String
+        if batch.count == 1, let uuid = batch[0].spotUuid,
+           let spot = app.spots.first(where: { $0.uuid == uuid }) {
+            tip = created.contains(where: { $0.uuid == uuid })
+                ? "已新建钓点「\(spot.name)」"
+                : "已归入「\(spot.name)」"
         } else {
-            app.showToast("已归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点，开始上传")
+            tip = "已导入 \(batch.count) 项，归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点"
         }
-        if duplicates > 0 {
-            app.showToast("已跳过 \(duplicates) 项重复素材")
-        }
+        if noGps > 0 { tip += "；\(noGps) 项没有定位信息" }
+        if duplicates > 0 { tip += "；跳过 \(duplicates) 项重复" }
+        app.showToast(tip)
+
         species = ""
         note = ""
+
+        // 处理完的行自动消失，清单退回空白（失败项留着，好让用户看清原因）
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            rows.removeAll { finished.contains($0.id) }
+        }
+    }
+
+    private func ensurePhotoAccess() async {
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined else { return }
+        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+    }
+
+    private func update(_ id: UUID, _ body: (inout ImportRow) -> Void) {
+        guard let i = rows.firstIndex(where: { $0.id == id }) else { return }
+        body(&rows[i])
     }
 }
 
-/// 单条任务行：状态图标 + 进度条 + 原因
-private struct UploadRow: View {
-    let task: UploadTask
-    var onDelete: () -> Void
+/// 清单里的一行
+struct ImportRow: Identifiable {
+    enum Stage: Equatable {
+        case waiting            // 已列入，还没轮到
+        case reading            // 读文件与坐标
+        case locating           // 按坐标归类到钓点
+        case done(String)       // 归好了
+        case failed(String)     // 这条没进来，带原因
+    }
+
+    let id = UUID()
+    var name: String
+    var stage: Stage = .waiting
+}
+
+private struct ImportRowView: View {
+    let row: ImportRow
 
     var body: some View {
         HStack(spacing: 10) {
@@ -277,96 +282,54 @@ private struct UploadRow: View {
                 icon
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(task.displayName)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                    Text(sizeText)
-                        .font(.system(size: 10.5))
-                        .foregroundColor(Theme.ink2)
-                    Spacer(minLength: 2)
-                    Text(task.statusText)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(tint)
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.line.opacity(0.7))
-                        Capsule()
-                            .fill(tint.opacity(0.75))
-                            .frame(width: max(0, geo.size.width * ratio))
-                    }
-                }
-                .frame(height: 3)
-
-                if !task.message.isEmpty {
-                    Text(task.message)
-                        .font(.system(size: 10.5))
-                        .foregroundColor(tint)
-                        .lineLimit(2)
-                }
-                if !task.spotName.isEmpty {
-                    Text("已归入「\(task.spotName)」")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(Theme.ok)
-                        .lineLimit(1)
-                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.name)
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(stageText)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(tint)
+                    .lineLimit(2)
             }
 
-            Button(action: onDelete) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(Theme.ink2.opacity(0.6))
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
     }
 
-    private var ratio: Double {
-        if task.status.isFinished { return 1 }
-        if task.status == .queued { return 0 }
-        return max(0.02, min(1, task.progress))
+    private var stageText: String {
+        switch row.stage {
+        case .waiting: return "排队中"
+        case .reading: return "识别坐标…"
+        case .locating: return "归类到钓点…"
+        case .done(let t): return t
+        case .failed(let t): return t
+        }
     }
 
     private var tint: Color {
-        switch task.status {
-        case .queued: return Theme.ink2
-        case .uploading, .processing: return Theme.primary
-        case .waiting: return Color(hex: 0xB8781F)
-        case .ok: return Theme.ok
-        case .duplicate: return Color(hex: 0x8A6414)
+        switch row.stage {
+        case .waiting: return Theme.ink2
+        case .reading, .locating: return Theme.primary
+        case .done: return Theme.ok
         case .failed: return Theme.danger
         }
     }
 
     @ViewBuilder
     private var icon: some View {
-        switch task.status {
-        case .queued:
-            Image(systemName: "clock").font(.system(size: 11))
-        case .uploading, .processing:
-            ProgressView().scaleEffect(0.55)
+        switch row.stage {
         case .waiting:
-            Image(systemName: "pause").font(.system(size: 10, weight: .bold))
-        case .ok:
-            Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-        case .duplicate:
-            Image(systemName: "equal").font(.system(size: 11, weight: .bold))
+            Image(systemName: "clock").font(.system(size: 11)).foregroundColor(tint)
+        case .reading, .locating:
+            ProgressView().scaleEffect(0.55)
+        case .done:
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(tint)
         case .failed:
-            Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold))
+            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(tint)
         }
-    }
-
-    private var sizeText: String {
-        if task.size >= 1024 * 1024 {
-            return String(format: "%.1f MB", Double(task.size) / 1024 / 1024)
-        }
-        return String(format: "%.0f KB", Double(task.size) / 1024)
     }
 }

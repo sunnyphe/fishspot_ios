@@ -412,7 +412,7 @@ struct SpotsMapView: View {
                             Divider().overlay(Theme.line).padding(.leading, 64)
                         }
                         if pinned.isEmpty {
-                            Text("还没有钓点，去上传第一处鱼获吧")
+                            Text("还没有钓点，去导入第一处素材吧")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(Theme.ink2)
                                 .padding(.vertical, 24)

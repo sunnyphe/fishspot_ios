@@ -93,7 +93,7 @@ struct TopBar: View {
                     }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("上传鱼获")
+            .accessibilityLabel("导入素材")
 
             Button {
                 app.showProfile = true

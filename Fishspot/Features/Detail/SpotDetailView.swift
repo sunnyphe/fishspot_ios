@@ -224,7 +224,7 @@ struct SpotDetailView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(.white.opacity(0.92))
                 Text(waitingCount > 0
-                     ? "这些素材还在上传队列里，传完会自动出现在这里，也可以先到上传页看进度"
+                     ? "这些素材还在上传队列里，传完会自动出现在这里，也可以先到「我的 → 导入队列」看进度"
                      : "导入照片/视频时，会按素材自带的定位自动建好钓点并归到这里")
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.55))

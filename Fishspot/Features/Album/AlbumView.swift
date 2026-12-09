@@ -50,6 +50,16 @@ struct AlbumView: View {
                         ForEach(app.filteredSpots, id: \.key) { spot in
                             SpotCard(spot: spot, layout: .grid, namespace: namespace)
                                 .onTapGesture { open(spot) }
+                                // 封面上的星标按钮撤掉后，网格形态用长按加星；
+                                // 列表形态仍走系统右滑，两种手势各归各的习惯。
+                                .contextMenu {
+                                    Button {
+                                        Task { await app.toggleStar(spot) }
+                                    } label: {
+                                        Label(spot.starOn ? "取消星标" : "星标",
+                                              systemImage: spot.starOn ? "star.slash" : "star")
+                                    }
+                                }
                         }
                     }
                 }
@@ -451,26 +461,22 @@ struct SpotCard: View {
                 endPoint: .bottom
             )
 
-            Button {
-                Task { await app.toggleStar(spot) }
-            } label: {
-                Image(systemName: spot.starOn ? "star.fill" : "star")
-                    .font(.system(size: 12))
-                    .foregroundColor(spot.starOn ? Theme.accent : .white)
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.88))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .padding(7)
-
+            // 封面上不再放星标按钮：未加星时的空心星只是一个白色噪音方块，
+            // 压在缩略图左上角最抢眼的位置，却什么信息也不给。
+            // 星标入口改到「长按卡片」与列表右滑，已加星的状态在左下角用一颗实心星表示。
             VStack {
                 Spacer()
-                HStack {
+                HStack(spacing: 6) {
                     if spot.hasVideoFlag {
                         Image(systemName: "play.circle.fill")
                             .font(.system(size: 15))
                             .foregroundColor(.white.opacity(0.92))
+                    }
+                    if spot.starOn {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(Theme.accent)
+                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                     }
                     Spacer()
                     HStack(spacing: 3) {
