@@ -60,7 +60,9 @@ enum MediaImporter {
     /// `fallbackName` 是拿不到原始文件名时的兜底（「素材 3」）。
     /// 素材名要跟相册里一致（`IMG_4521.MOV`），所以优先顺着 `itemIdentifier`
     /// 回查 PHAsset 的资源名——PhotosPicker 本身不把文件名交出来。
-    static func load(_ item: PhotosPickerItem, fallbackName: String) async -> PickedMedia? {
+    /// `resolvedName` 是调用方已经查过的文件名（导入页要拿它先做去重），传进来就不用再查一遍。
+    static func load(_ item: PhotosPickerItem, fallbackName: String,
+                     resolvedName: String? = nil) async -> PickedMedia? {
         let declared = item.supportedContentTypes.first
         let isVideo = declared?.conforms(to: .movie) ?? false
 
@@ -81,7 +83,9 @@ enum MediaImporter {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
 
-        let name = await originalFilename(of: item) ?? fallbackName
+        var resolved = resolvedName
+        if resolved == nil { resolved = await originalFilename(of: item) }
+        let name = resolved ?? fallbackName
         return PickedMedia(url: url, ext: ext, mime: mime, isVideo: isVideo,
                            size: size, displayName: name, spotUuid: nil, shotAt: nil)
     }

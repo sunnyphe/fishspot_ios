@@ -56,7 +56,10 @@ final class AppState: ObservableObject {
     @Published var speciesCandidates: [SpeciesItem] = []
     /// 刚导入新建的钓点（Spot.key）：临时置顶并打「新建」角标，5 分钟后自动失效
     @Published var freshSpotKeys: [String] = []
+    /// 刚导入「追加了素材」的已有相册：只临时置顶，不打「新建」角标（它不是新建的）
+    @Published var bumpedSpotKeys: [String] = []
     private var freshStamp = Date.distantPast
+    private var bumpStamp = Date.distantPast
 
     @Published var tab: MainTab = .album
     @Published var isBooting = true
@@ -125,8 +128,9 @@ final class AppState: ObservableObject {
             }
         }
         var out = sorted(list)
-        // 本次导入新建的钓点临时置顶：用户刚导完就能在第一条看到「东西进到哪了」
-        let fresh = Set(activeFreshKeys)
+        // 本次导入碰到的相册临时置顶：新建的、以及「素材追加进已有相册」的都算，
+        // 用户刚导完都能在第一条看到「东西进到哪了」
+        let fresh = Set(activeFreshKeys + activeBumpKeys)
         if !fresh.isEmpty {
             // 「无定位照片/视频」不参与置顶，它永远在最后
             let head = out.filter { fresh.contains($0.key) && !$0.isNoGps }
@@ -147,9 +151,21 @@ final class AppState: ObservableObject {
         return freshSpotKeys
     }
 
+    /// 有效的「追加素材」标记：只影响排序，不影响角标
+    private var activeBumpKeys: [String] {
+        guard Date().timeIntervalSince(bumpStamp) < 300 else { return [] }
+        return bumpedSpotKeys
+    }
+
     func markFreshSpot(_ key: String) {
         freshStamp = Date()
         if !freshSpotKeys.contains(key) { freshSpotKeys.append(key) }
+    }
+
+    /// 新导入的素材落进了已存在的相册：效果等同于「刚新建」，同样临时置顶
+    func markBumpedSpot(_ key: String) {
+        bumpStamp = Date()
+        if !bumpedSpotKeys.contains(key) { bumpedSpotKeys.append(key) }
     }
 
     func isFreshSpot(_ spot: Spot) -> Bool {

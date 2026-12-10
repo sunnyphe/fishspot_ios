@@ -141,9 +141,12 @@ struct UploadSheet: View {
             rowIds.append(row.id)
         }
 
-        // 去重：本次选择里重复的、以及队列中还没传完的同一条，直接跳过。
-        // 用「大小 + 原始文件名」当指纹——同一张照片重复选中时这两项必然相同，
-        // 不同照片撞上的概率极低，且不需要为每条素材先算一遍全文件哈希。
+        // 去重（导入的第一道关）：先只查相册里的原始文件名，不落文件、不读坐标、不建点。
+        // 库里已有的同名素材、队列里还没传完的、本批里重复勾选的，全在这里判掉——
+        // 重复项连 iCloud 原片都不用下载。
+        let libraryNames = Set(app.spots.flatMap { $0.items }.compactMap { $0.title }
+            .map { Self.plainName($0) })
+        var seenNames = libraryNames
         var seenSigs = Set(mgr.tasks.filter { !$0.status.isFinished }
             .map { "\($0.size)-\($0.displayName)" })
         var withGps: [PendingItem] = []
@@ -154,12 +157,27 @@ struct UploadSheet: View {
             let rid = rowIds[index]
             update(rid) { $0.stage = .reading }
 
-            guard var media = await MediaImporter.load(item, fallbackName: "素材 \(index + 1)") else {
+            // 原始文件名只读相册元数据，不碰文件本体，所以能放在最前面
+            let resolved = await MediaImporter.originalFilename(of: item)
+            if let nm = resolved {
+                let key = Self.plainName(nm)
+                if seenNames.contains(key) {
+                    duplicates += 1
+                    update(rid) { $0.name = nm; $0.stage = .failed("之前导入过，已跳过") }
+                    continue
+                }
+                seenNames.insert(key)
+            }
+
+            guard var media = await MediaImporter.load(item, fallbackName: "素材 \(index + 1)",
+                                                       resolvedName: resolved) else {
                 update(rid) { $0.name = "第 \(index + 1) 项"; $0.stage = .failed("读不出来，原片可能还在 iCloud") }
                 continue
             }
             update(rid) { $0.name = media.displayName }
 
+            // 第二道：没授权相册时拿不到文件名，只能退回「大小 + 文件名」这个指纹，
+            // 顺便挡住同一条素材被系统拆成两个 item 交上来的情况
             let sig = "\(media.size)-\(media.displayName)"
             if seenSigs.contains(sig) {
                 duplicates += 1
@@ -249,6 +267,15 @@ struct UploadSheet: View {
         }
         for s in created { app.markFreshSpot(s.key) }
 
+        // 素材落进「已经存在」的相册时也要置顶，展示效果等同于新建；
+        // 但它确实不是新建的，所以不打「新建」角标
+        let createdUuids = Set(created.compactMap { $0.uuid })
+        for uuid in Set(batch.compactMap { $0.spotUuid }) where !createdUuids.contains(uuid) {
+            if let s = app.spots.first(where: { $0.uuid == uuid }), !s.isNoGps {
+                app.markBumpedSpot(s.key)
+            }
+        }
+
         // 归类完成。钓点名字要等上面 applySyncResult 之后才查得到，所以放到这里统一回填
         var finished: [UUID] = []
         for item in withGps + noGps {
@@ -290,6 +317,15 @@ struct UploadSheet: View {
     private func ensurePhotoAccess() async {
         guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined else { return }
         _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+    }
+
+    /// 去重用的名字：去掉扩展名、统一小写。
+    /// 服务端存标题时也剥掉了扩展名（`IMG_4521.MOV` → `IMG_4521`），两边才对得上。
+    private static func plainName(_ name: String) -> String {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let dot = n.lastIndex(of: "."),
+              n.distance(from: dot, to: n.endIndex) <= 5 else { return n }
+        return String(n[..<dot])
     }
 
     private func update(_ id: UUID, _ body: (inout ImportRow) -> Void) {
@@ -370,18 +406,15 @@ private struct ImportPromptCard: View {
                 }
 
                 HStack(spacing: 10) {
+                    // 放弃/收紧那一侧用深色实心：原来白底描边太轻，容易被当成「次要得可以忽略」
                     Button(action: onSecondary) {
                         Text(prompt.secondary)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundColor(Theme.ink2)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 42)
-                            .background(Color.white)
+                            .background(Theme.ink)
                             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .stroke(Theme.line, lineWidth: 1)
-                            )
                     }
                     .buttonStyle(.plain)
 

@@ -299,28 +299,31 @@ struct SpotCard: View {
 
                 freshBadge
 
-                if !spot.speciesList.isEmpty || (spot.starredMedia ?? 0) > 0 {
-                    HStack(spacing: 5) {
-                        ForEach(spot.speciesList.prefix(3), id: \.self) { sp in
-                            Text(sp)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(Theme.primaryDark)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(Theme.chipBg)
-                                .clipShape(Capsule())
-                        }
-                        // 素材被星标的条数，与网页 `★ N` 那个 tag 一致
-                        if let starred = spot.starredMedia, starred > 0 {
-                            Text("★ \(starred)")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundColor(Color(hex: 0x8A6414))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(Color(hex: 0xFBF0DC))
-                                .clipShape(Capsule())
-                        }
+                // 素材数从封面上挪到这里：不再压照片，但仍然一眼能看到
+                HStack(spacing: 5) {
+                    ForEach(spot.speciesList.prefix(3), id: \.self) { sp in
+                        Text(sp)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(Theme.primaryDark)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Theme.chipBg)
+                            .clipShape(Capsule())
                     }
+                    // 素材被星标的条数，与网页 `★ N` 那个 tag 一致
+                    if let starred = spot.starredMedia, starred > 0 {
+                        Text("★ \(starred)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(Color(hex: 0x8A6414))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0xFBF0DC))
+                            .clipShape(Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(spot.count) 项")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Theme.ink2)
                 }
             }
             .padding(.horizontal, 11)
@@ -464,6 +467,9 @@ struct SpotCard: View {
             // 封面上不再放星标按钮：未加星时的空心星只是一个白色噪音方块，
             // 压在缩略图左上角最抢眼的位置，却什么信息也不给。
             // 星标入口改到「长按卡片」与列表右滑，已加星的状态在左下角用一颗实心星表示。
+            //
+            // 右下角的「📷 N」计数角标也撤了：它和行尾的素材数重复，还盖在照片上。
+            // 两种形态各自在别处保留计数：列表在行尾，网格在卡片信息行最右。
             VStack {
                 Spacer()
                 HStack(spacing: 6) {
@@ -479,17 +485,6 @@ struct SpotCard: View {
                             .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                     }
                     Spacer()
-                    HStack(spacing: 3) {
-                        Image(systemName: "photo")
-                            .font(.system(size: 9.5))
-                        Text("\(spot.count)")
-                            .font(.system(size: 10.5))
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(Capsule())
                 }
                 .padding(7)
             }
