@@ -7,6 +7,20 @@ import Foundation
 enum SpotRules {
     static let defaultMergeMeters = 500
 
+    /// 「无定位照片/视频」：收纳所有没有坐标的素材的特殊相册。
+    ///
+    /// 它和普通钓点是同一张表，靠 kind 区分；坐标永远是 nil，所以地图、导航、
+    /// 按距离归并都天然不参与。判定一律用 kind，不用名字——用户改名后
+    /// 「置底 + 不显示定位」这些特性不能失效。
+    static let noGpsKind = "nogps"
+    static let noGpsName = "无定位照片/视频"
+
+    /// 每个账号一个固定 uuid：App 本地建的和服务端兜底建的撞进同一条记录，
+    /// 不会变成两个同名相册。规则与服务端 `nogps_uuid()` 完全一致。
+    static func noGpsUUID(accountId: Int?) -> String {
+        "nogps-\(accountId ?? 0)"
+    }
+
     /// 与服务端同一公式：地球半径 6371000 米，结果四舍五入到整数米
     static func distanceMeters(_ lat1: Double, _ lng1: Double, _ lat2: Double, _ lng2: Double) -> Int {
         let r = 6_371_000.0

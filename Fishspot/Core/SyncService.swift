@@ -15,6 +15,11 @@ struct SyncSpot: Codable, Equatable {
     var isDeleted: Bool = false
     var updatedTs: Int = 0
     var rev: Int = 0
+    /// 相册类型：nil/空 = 普通钓点，"nogps" = 「无定位照片/视频」。
+    /// 必须可选：老快照文件里没有这个键，非可选会让整份缓存解码失败。
+    var kind: String? = nil
+
+    var isNoGps: Bool { (kind ?? "") == SpotRules.noGpsKind }
 }
 
 struct SyncMedia: Codable, Equatable {
@@ -255,7 +260,7 @@ final class SyncService {
     /// 半径内最近的钓点（对应服务端 `upload()` 里同一段判断）
     func matchSpot(lat: Double, lng: Double) -> SyncSpot? {
         var best: (SyncSpot, Int)?
-        for s in snapshot.spots where !s.isDeleted {
+        for s in snapshot.spots where !s.isDeleted && !s.isNoGps {
             guard let slat = s.lat, let slng = s.lng else { continue }
             let d = SpotRules.distanceMeters(lat, lng, slat, slng)
             if d <= mergeMeters, best == nil || d < best!.1 { best = (s, d) }
@@ -349,6 +354,40 @@ final class SyncService {
         snapshot.spots.append(spot)
         enqueue(entity: "spot", op: "create", uuid: uuid,
                 fields: ["name": name, "lat": lat, "lng": lng, "place": place, "note": note])
+        persist()
+        spots = derive()
+        return uuid
+    }
+
+    /// 「无定位照片/视频」相册：导入无坐标素材时用。
+    ///
+    /// 每个账号只有一个，uuid 固定（与服务端 `nogps_uuid()` 同一口径），所以
+    /// 本地先建、服务端兜底建都不会变成两个同名相册。用户删过它也能恢复：
+    /// 服务端对这种相册放行了「删除优先」，创建上行会把它救回来。
+    func ensureNoGpsSpot() -> String {
+        let uuid = SpotRules.noGpsUUID(accountId: accountId ?? lastAccountId)
+        if let i = snapshot.spots.firstIndex(where: { $0.uuid == uuid }) {
+            guard snapshot.spots[i].isDeleted else {
+                // 已经在服务端了：什么都不用做，更不能把名字推回去——
+                // 用户如果把相册改过名，每次导入都被改回来会很难受
+                return uuid
+            }
+            snapshot.spots[i].isDeleted = false
+            snapshot.spots[i].updatedTs = nowMs()
+            snapshot.spots[i].kind = SpotRules.noGpsKind
+            enqueue(entity: "spot", op: "create", uuid: uuid,
+                    fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
+                             "place": "", "note": ""])
+        } else {
+            snapshot.spots.append(SyncSpot(uuid: uuid, name: SpotRules.noGpsName,
+                                           lat: nil, lng: nil, place: "",
+                                           note: "", updatedTs: nowMs(),
+                                           kind: SpotRules.noGpsKind))
+            // 不能带 lat/lng：带了就成了一个真实钓点，会跑到地图上去
+            enqueue(entity: "spot", op: "create", uuid: uuid,
+                    fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
+                             "place": "", "note": ""])
+        }
         persist()
         spots = derive()
         return uuid
@@ -528,7 +567,8 @@ final class SyncService {
                 id: data.id ?? 0, uuid: uuid, name: data.name ?? "",
                 lat: data.lat, lng: data.lng, place: data.place, note: data.note,
                 star: data.star ?? 0, species: data.species ?? [],
-                isDeleted: data.isDeleted ?? false, updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0)
+                isDeleted: data.isDeleted ?? false, updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0,
+                kind: data.kind)
             if let i = snapshot.spots.firstIndex(where: { $0.uuid == uuid }) {
                 // 删除优先：服务端已删就保持删除
                 snapshot.spots[i] = row.isDeleted ? row : row
@@ -637,7 +677,7 @@ final class SyncService {
                 starredMedia: items.filter { $0.starOn }.count,
                 latest: latest,
                 coverUrl: coverKey.isEmpty ? nil : "/uploads/" + coverKey,
-                media: items, uuid: s.uuid, updatedTs: s.updatedTs))
+                media: items, uuid: s.uuid, updatedTs: s.updatedTs, kind: s.kind))
         }
         out.sort { ($0.updatedTs ?? 0) > ($1.updatedTs ?? 0) }
         return out

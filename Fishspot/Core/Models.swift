@@ -117,6 +117,12 @@ struct Spot: Codable, Identifiable, Equatable {
     var uuid: String? = nil
     /// 服务端权威修改时间（毫秒）；本地时间只用于展示
     var updatedTs: Int? = 0
+    /// 相册类型：空 = 普通钓点，"nogps" = 「无定位照片/视频」。
+    /// 可选是为了让老缓存（没有这个字段）还能解码，否则整份快照会被丢掉。
+    var kind: String? = nil
+
+    /// 无定位相册：置底、不参与排序、不显示定位与导航
+    var isNoGps: Bool { (kind ?? "") == SpotRules.noGpsKind }
 
     var starOn: Bool { (star ?? 0) == 1 }
 

@@ -20,6 +20,9 @@ struct PickedMedia {
     var spotUuid: String?
     /// 素材自带的拍摄时间，入队时一起存下来（相册里不等上传就能按时间排序/显示日期）
     var shotAt: Date?
+    /// 文件内嵌坐标读不出来，且用户已经确认「照样导入」：
+    /// 上传时带 allowNoGps，服务端才会收，并把它归进「无定位照片/视频」
+    var noGps: Bool = false
 }
 
 /// PhotosPicker 的文件级「可传输对象」：拿到的是相册导出的临时文件副本

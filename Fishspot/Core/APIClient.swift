@@ -377,7 +377,7 @@ final class APIClient {
     /// 注意：同一个文件重复调 init 会新建一个会话，所以只在本地没有 uploadId 时才调。
     func resumableInit(filename: String, size: Int, species: String, note: String,
                        spotUuid: String = "", mediaUuid: String = "",
-                       displayName: String = "") async throws -> ResumableSession {
+                       displayName: String = "", allowNoGps: Bool = false) async throws -> ResumableSession {
         var req = URLRequest(url: url("/api/upload/resumable/init"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -388,6 +388,9 @@ final class APIClient {
             // filename 是 uuid.ext，服务端拿它当标题会变成一串 uuid，
             // 所以把相册里的原始文件名单独带过去
             "displayName": displayName,
+            // 只有 App 的导入页会给用户「照样导入」这个选项；网页与小程序不带，
+            // 服务端照旧拒收无坐标素材
+            "allowNoGps": allowNoGps ? 1 : 0,
         ])
         if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
         return try decode(try await send(req, attempts: 2))

@@ -128,9 +128,16 @@ final class AppState: ObservableObject {
         // 本次导入新建的钓点临时置顶：用户刚导完就能在第一条看到「东西进到哪了」
         let fresh = Set(activeFreshKeys)
         if !fresh.isEmpty {
-            let head = out.filter { fresh.contains($0.key) }
-            if !head.isEmpty { out = head + out.filter { !fresh.contains($0.key) } }
+            // 「无定位照片/视频」不参与置顶，它永远在最后
+            let head = out.filter { fresh.contains($0.key) && !$0.isNoGps }
+            if !head.isEmpty {
+                out = head + out.filter { !(fresh.contains($0.key) && !$0.isNoGps) }
+            }
         }
+        // 无定位相册置底：它是个收纳盒，不参与三档排序。放在置顶之后做，
+        // 否则刚导完的相册会被上面那段顶到第一条去。
+        let tail = out.filter { $0.isNoGps }
+        if !tail.isEmpty { out = out.filter { !$0.isNoGps } + tail }
         return out
     }
 

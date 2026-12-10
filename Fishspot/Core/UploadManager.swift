@@ -137,7 +137,9 @@ final class UploadManager: ObservableObject {
                 ext: ext, size: pick.size, mime: pick.mime, isVideo: isVideo,
                 species: species, note: note, accountId: acc,
                 // 导入时已经按 GPS 在本地归好类；没定位的就留空，交给服务端按坐标处理
-                spotUuid: pick.spotUuid, shotAt: pick.shotAt
+                spotUuid: pick.spotUuid, shotAt: pick.shotAt,
+                // 用户确认过「照样导入」：服务端才允许收这条没坐标的素材
+                allowNoGps: pick.noGps
             )
 
             if !Self.allowedExts.contains(ext) {
@@ -481,7 +483,8 @@ final class UploadManager: ObservableObject {
                 filename: snap.name, size: snap.size, species: snap.species, note: snap.note,
                 spotUuid: snap.spotUuid ?? "", mediaUuid: mediaUuid ?? "",
                 // 服务端拿这个当素材标题，所以必须是相册里的原始文件名
-                displayName: snap.displayName
+                displayName: snap.displayName,
+                allowNoGps: snap.allowNoGps ?? false
             )
             uploadId = s.uploadId
             chunkSize = s.chunkSize

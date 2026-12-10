@@ -19,6 +19,13 @@ struct UploadSheet: View {
     /// 本次导入的清单：只反映「读坐标 → 归类到钓点」，处理完就自动消失
     @State private var rows: [ImportRow] = []
 
+    /// 读取完、等用户决定的那批素材（有坐标 / 没坐标各一堆）
+    @State private var pendingWithGps: [PendingItem] = []
+    @State private var pendingNoGps: [PendingItem] = []
+    @State private var pendingDuplicates = 0
+    /// 非 nil 表示正在问「要不要导入无坐标素材」
+    @State private var prompt: ImportPrompt?
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -37,6 +44,16 @@ struct UploadSheet: View {
                     Button("关闭") { dismiss() }
                         .foregroundColor(Theme.primary)
                 }
+            }
+        }
+        .overlay {
+            if let prompt {
+                ImportPromptCard(
+                    prompt: prompt,
+                    onClose: { resolve(.cancel) },
+                    onSecondary: { resolve(prompt == .allNoGps ? .cancel : .importWithGpsOnly) },
+                    onPrimary: { resolve(.importAll) }
+                )
             }
         }
         .onChange(of: selection) { newValue in
@@ -73,7 +90,7 @@ struct UploadSheet: View {
                     .stroke(Theme.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             )
         }
-        .disabled(importing)
+        .disabled(importing || prompt != nil)
     }
 
     /// 选完立刻出现的清单：一行一条，只讲「坐标认没认出、归到了哪个钓点」
@@ -103,7 +120,7 @@ struct UploadSheet: View {
         }
     }
 
-    // MARK: - 动作
+    // MARK: - 读取
 
     private func importSelection(_ picked: [PhotosPickerItem]) async {
         guard !picked.isEmpty else { return }
@@ -124,16 +141,14 @@ struct UploadSheet: View {
             rowIds.append(row.id)
         }
 
-        let existedUuids = Set(app.spots.compactMap { $0.uuid })
         // 去重：本次选择里重复的、以及队列中还没传完的同一条，直接跳过。
         // 用「大小 + 原始文件名」当指纹——同一张照片重复选中时这两项必然相同，
         // 不同照片撞上的概率极低，且不需要为每条素材先算一遍全文件哈希。
         var seenSigs = Set(mgr.tasks.filter { !$0.status.isFinished }
             .map { "\($0.size)-\($0.displayName)" })
-        var batch: [PickedMedia] = []
-        var rowSpot: [UUID: String?] = [:]
+        var withGps: [PendingItem] = []
+        var noGps: [PendingItem] = []
         var duplicates = 0
-        var noGps = 0
 
         for (index, item) in picked.enumerated() {
             let rid = rowIds[index]
@@ -143,8 +158,7 @@ struct UploadSheet: View {
                 update(rid) { $0.name = "第 \(index + 1) 项"; $0.stage = .failed("读不出来，原片可能还在 iCloud") }
                 continue
             }
-            let shownName = media.displayName
-            update(rid) { $0.name = shownName }
+            update(rid) { $0.name = media.displayName }
 
             let sig = "\(media.size)-\(media.displayName)"
             if seenSigs.contains(sig) {
@@ -159,42 +173,90 @@ struct UploadSheet: View {
             update(rid) { $0.stage = .locating }
             // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
             // 这一步不等上传完成，所以相册里立刻就能看到这个钓点。
-            guard let tag = await GeoReader.read(media.url, isVideo: media.isVideo) else {
-                noGps += 1
-                update(rid) { $0.stage = .failed("没有定位信息，服务端不收") }
-                continue
+            if let tag = await GeoReader.read(media.url, isVideo: media.isVideo) {
+                media.shotAt = tag.shotAt
+                media.spotUuid = await SyncService.shared.resolveSpot(
+                    lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
+                withGps.append(PendingItem(row: rid, media: media))
+            } else {
+                // 读不出坐标：先别入队，等用户在弹窗里决定（见 resolve）
+                media.noGps = true
+                noGps.append(PendingItem(row: rid, media: media))
+                update(rid) { $0.stage = .asking }
             }
-            media.shotAt = tag.shotAt
-            media.spotUuid = await SyncService.shared.resolveSpot(
-                lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
-            batch.append(media)
-            rowSpot[rid] = media.spotUuid
+        }
+
+        pendingDuplicates = duplicates
+        if noGps.isEmpty {
+            // 全部都有坐标：正常导入
+            commit(withGps: withGps, noGps: [])
+        } else {
+            pendingWithGps = withGps
+            pendingNoGps = noGps
+            prompt = withGps.isEmpty ? .allNoGps : .partial
+        }
+    }
+
+    // MARK: - 用户决定之后
+
+    private func resolve(_ choice: Decision) {
+        let withGps = pendingWithGps
+        let noGps = pendingNoGps
+        pendingWithGps = []
+        pendingNoGps = []
+        prompt = nil
+
+        switch choice {
+        case .cancel:
+            // 叉叉＝放弃导入：勾选的所有素材都不导入（两种提示框口径一致）
+            abandon(withGps + noGps, reason: "已取消导入")
+        case .importWithGpsOnly:
+            commit(withGps: withGps, noGps: [])
+            abandon(noGps, reason: "没有定位信息，未导入")
+        case .importAll:
+            commit(withGps: withGps, noGps: noGps)
+        }
+    }
+
+    /// 入队。`noGps` 非空时先把「无定位照片/视频」这个相册准备好，再一并入队。
+    private func commit(withGps: [PendingItem], noGps: [PendingItem]) {
+        let existedUuids = Set(app.spots.compactMap { $0.uuid })
+        var batch = withGps.map(\.media)
+        if !noGps.isEmpty {
+            let uuid = SyncService.shared.ensureNoGpsSpot()
+            for item in noGps {
+                var m = item.media
+                m.spotUuid = uuid
+                m.noGps = true
+                batch.append(m)
+            }
         }
 
         guard !batch.isEmpty else {
-            if duplicates > 0 {
-                app.showToast("这 \(duplicates) 项之前导入过，已跳过")
-            } else {
-                app.showToast("这些素材没能导入，原因见清单")
-            }
+            app.showToast(pendingDuplicates > 0
+                          ? "这 \(pendingDuplicates) 项之前导入过，已跳过"
+                          : "这些素材没能导入，原因见清单")
             return
         }
 
         mgr.enqueue(batch, species: "", note: "")
         app.applySyncResult()
-        // 本次导入新建了哪些钓点：置顶 + 打「新建」角标
+
+        // 本次导入新建了哪些钓点：置顶 + 打「新建」角标。无定位相册不参与置顶。
         let created = app.spots.filter { s in
             guard let u = s.uuid else { return false }
-            return !existedUuids.contains(u)
+            return !existedUuids.contains(u) && !s.isNoGps
         }
         for s in created { app.markFreshSpot(s.key) }
 
         // 归类完成。钓点名字要等上面 applySyncResult 之后才查得到，所以放到这里统一回填
         var finished: [UUID] = []
-        for (rid, uuid) in rowSpot {
-            let name = uuid.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name } ?? ""
-            update(rid) { $0.stage = .done(name.isEmpty ? "已加入导入队列" : "已归入「\(name)」") }
-            finished.append(rid)
+        for item in withGps + noGps {
+            let target = item.media.spotUuid
+            let name = target.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name }
+                ?? (item.media.noGps ? SpotRules.noGpsName : "")
+            update(item.row) { $0.stage = .done(name.isEmpty ? "已加入导入队列" : "已归入「\(name)」") }
+            finished.append(item.row)
         }
 
         var tip: String
@@ -206,14 +268,22 @@ struct UploadSheet: View {
         } else {
             tip = "已导入 \(batch.count) 项，归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点"
         }
-        if noGps > 0 { tip += "；\(noGps) 项没有定位信息" }
-        if duplicates > 0 { tip += "；跳过 \(duplicates) 项重复" }
+        if !noGps.isEmpty { tip += "；\(noGps.count) 项没有定位信息" }
+        if pendingDuplicates > 0 { tip += "；跳过 \(pendingDuplicates) 项重复" }
         app.showToast(tip)
 
         // 处理完的行自动消失，清单退回空白（失败项留着，好让用户看清原因）
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             rows.removeAll { finished.contains($0.id) }
+        }
+    }
+
+    /// 放弃一批已读出来的素材：临时副本删掉，清单上留个结果
+    private func abandon(_ items: [PendingItem], reason: String) {
+        for item in items {
+            try? FileManager.default.removeItem(at: item.media.url)
+            update(item.row) { $0.stage = .failed(reason) }
         }
     }
 
@@ -228,12 +298,122 @@ struct UploadSheet: View {
     }
 }
 
+/// 一条「已读出、还没决定去留」的素材：清单行 id + 临时文件
+private struct PendingItem {
+    let row: UUID
+    let media: PickedMedia
+}
+
+/// 问用户要不要收无坐标素材
+private enum ImportPrompt {
+    case allNoGps   // 一条坐标都没有
+    case partial    // 一部分没有
+
+    var title: String {
+        switch self {
+        case .allNoGps: return "选择的素材无坐标信息，导入后不能生成钓点，将放入「无定位照片/视频」"
+        case .partial: return "部分素材无坐标信息，导入后不能自动生成钓点"
+        }
+    }
+
+    var secondary: String {
+        switch self {
+        case .allNoGps: return "放弃导入"
+        case .partial: return "只导入带坐标素材"
+        }
+    }
+
+    var primary: String {
+        switch self {
+        case .allNoGps: return "依旧导入"
+        case .partial: return "全部导入"
+        }
+    }
+}
+
+private enum Decision {
+    case cancel
+    case importWithGpsOnly
+    case importAll
+}
+
+/// 确认弹窗：右上角叉叉＝放弃导入（全部不导入），两个按钮给出另一种选择。
+///
+/// 没用系统 alert 是因为它没有右上角的叉叉，而用户明确要求「叉叉等同于放弃导入」。
+private struct ImportPromptCard: View {
+    let prompt: ImportPrompt
+    let onClose: () -> Void
+    let onSecondary: () -> Void
+    let onPrimary: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.36).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(prompt.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Theme.ink2)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.bg)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("放弃导入")
+                }
+
+                HStack(spacing: 10) {
+                    Button(action: onSecondary) {
+                        Text(prompt.secondary)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundColor(Theme.ink2)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onPrimary) {
+                        Text(prompt.primary)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(Theme.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: 330)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: Color.black.opacity(0.16), radius: 22, y: 10)
+            .padding(.horizontal, 26)
+        }
+    }
+}
+
 /// 清单里的一行
 struct ImportRow: Identifiable {
     enum Stage: Equatable {
         case waiting            // 已列入，还没轮到
         case reading            // 读文件与坐标
         case locating           // 按坐标归类到钓点
+        case asking             // 没有坐标，等用户确认
         case done(String)       // 归好了
         case failed(String)     // 这条没进来，带原因
     }
@@ -278,6 +458,7 @@ private struct ImportRowView: View {
         case .waiting: return "排队中"
         case .reading: return "识别坐标…"
         case .locating: return "归类到钓点…"
+        case .asking: return "没有定位信息，等待确认"
         case .done(let t): return t
         case .failed(let t): return t
         }
@@ -287,6 +468,7 @@ private struct ImportRowView: View {
         switch row.stage {
         case .waiting: return Theme.ink2
         case .reading, .locating: return Theme.primary
+        case .asking: return Theme.primaryDark
         case .done: return Theme.ok
         case .failed: return Theme.danger
         }
@@ -299,6 +481,8 @@ private struct ImportRowView: View {
             Image(systemName: "clock").font(.system(size: 11)).foregroundColor(tint)
         case .reading, .locating:
             ProgressView().scaleEffect(0.55)
+        case .asking:
+            Image(systemName: "questionmark").font(.system(size: 11, weight: .bold)).foregroundColor(tint)
         case .done:
             Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(tint)
         case .failed:
