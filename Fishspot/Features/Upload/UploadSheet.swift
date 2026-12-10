@@ -15,8 +15,6 @@ struct UploadSheet: View {
     @ObservedObject private var mgr = UploadManager.shared
 
     @State private var selection: [PhotosPickerItem] = []
-    @State private var species = ""
-    @State private var note = ""
     @State private var importing = false
     /// 本次导入的清单：只反映「读坐标 → 归类到钓点」，处理完就自动消失
     @State private var rows: [ImportRow] = []
@@ -25,11 +23,9 @@ struct UploadSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    fields
                     picker
                     if !rows.isEmpty { importList }
                     queueHint
-                    hint
                 }
                 .padding(16)
             }
@@ -53,18 +49,6 @@ struct UploadSheet: View {
     }
 
     // MARK: - 上半部分
-
-    private var fields: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("先填鱼种/备注，再选素材（随任务一起保存）")
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2)
-            TextField("鱼种（可选，如：鲫鱼）", text: $species)
-                .fsField()
-            TextField("备注（可选，如：连发四口）", text: $note)
-                .fsField()
-        }
-    }
 
     private var picker: some View {
         PhotosPicker(
@@ -117,13 +101,6 @@ struct UploadSheet: View {
                 Spacer(minLength: 0)
             }
         }
-    }
-
-    private var hint: some View {
-        Text("选完素材就按它自带的定位在本地建好钓点：名字取地名（区+街道，与服务端同一套规则），同一处会归入同一个相册。素材立刻出现在相册里，点进去就能看照片、播视频，这时它们还在排队上传。\n关掉这个页面、退到后台、甚至退出 App 都不会丢任务：素材已复制到本机队列，下次打开自动从断点续传。没有定位信息的素材服务端不收，请先在相机里开启定位。")
-            .font(.system(size: 11.5))
-            .foregroundColor(Theme.ink2)
-            .lineSpacing(3)
     }
 
     // MARK: - 动作
@@ -203,8 +180,7 @@ struct UploadSheet: View {
             return
         }
 
-        mgr.enqueue(batch, species: species.trimmingCharacters(in: .whitespaces),
-                    note: note.trimmingCharacters(in: .whitespaces))
+        mgr.enqueue(batch, species: "", note: "")
         app.applySyncResult()
         // 本次导入新建了哪些钓点：置顶 + 打「新建」角标
         let created = app.spots.filter { s in
@@ -233,9 +209,6 @@ struct UploadSheet: View {
         if noGps > 0 { tip += "；\(noGps) 项没有定位信息" }
         if duplicates > 0 { tip += "；跳过 \(duplicates) 项重复" }
         app.showToast(tip)
-
-        species = ""
-        note = ""
 
         // 处理完的行自动消失，清单退回空白（失败项留着，好让用户看清原因）
         Task { @MainActor in

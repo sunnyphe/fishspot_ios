@@ -70,27 +70,35 @@ struct TopBar: View {
 
             Spacer(minLength: 4)
 
+            // 「导入」而不是「上传」：箭头朝下、进入方框，配文字说明这是把相册里的
+            // 照片视频取进来，不是往外发。上行箭头（square.and.arrow.up）是分享语义，
+            // 之前那个图标会让人以为是「发布/上传到云端」。
             Button {
                 app.showUpload = true
             } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        if let badge = uploads.badgeText {
-                            Text(badge)
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 14, minHeight: 14)
-                                .background(Theme.danger)
-                                .clipShape(Capsule())
-                                .offset(x: 6, y: -6)
-                        }
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("导入")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Theme.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if let badge = uploads.badgeText {
+                        Text(badge)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 14, minHeight: 14)
+                            .background(Theme.danger)
+                            .clipShape(Capsule())
+                            .offset(x: 7, y: -7)
                     }
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("导入素材")
