@@ -154,34 +154,8 @@ struct SpotDetailView: View {
             .buttonStyle(.plain)
 
             Menu {
-                Button {
-                    route = .renameSpot(spot)
-                } label: {
-                    Label("修改名称", systemImage: "pencil")
-                }
-                Button {
-                    route = .spotSpecies(spot)
-                } label: {
-                    Label("钓点鱼种", systemImage: "fish")
-                }
-                Button {
-                    route = .spotNote(spot)
-                } label: {
-                    Label("钓点备注", systemImage: "text.alignleft")
-                }
-                Button {
-                    goToMap()
-                } label: {
-                    Label("在地图中查看", systemImage: "map")
-                }
-                if let c = current, c.lat != nil {
-                    Button {
-                        route = .adjust(spot, c)
-                    } label: {
-                        Label("调整当前素材坐标", systemImage: "mappin.and.ellipse")
-                    }
-                }
-                Divider()
+                // 其余入口（改名、鱼种、备注、看地图、调坐标）都在下方信息区与地图页，
+                // 这里只留删除，避免同一个动作在菜单里出现第二遍
                 Button(role: .destructive) {
                     confirmDeleteSpot = true
                 } label: {
