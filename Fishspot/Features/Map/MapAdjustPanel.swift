@@ -100,7 +100,7 @@ enum MediaPositionSave {
     }
 }
 
-/// 地图页底部就地调整条：素材缩略条 + 距离提示 + 恢复/保存。
+/// 地图页底部就地调整条：素材缩略条 + 恢复/保存。
 /// 与详情页的整页版相比更紧凑——它要和地图同屏，不能吃掉半个屏幕。
 ///
 /// 这里**刻意不用 `@Binding`**：面板是靠 `if let adjust` 挂在父视图上的，
@@ -118,7 +118,7 @@ struct MapAdjustPanel: View {
         VStack(spacing: 7) {
             header
             if session.medias.count > 1 { strip }
-            statusRow
+            if showsStatus { statusRow }
             actions
         }
         .padding(.horizontal, 12)
@@ -222,18 +222,36 @@ struct MapAdjustPanel: View {
         }
     }
 
+    /// 只在还有话要说时才占一行：多素材的序号、超阈值拆分提醒、无坐标警告
+    private var showsStatus: Bool {
+        session.medias.count > 1 || session.overflow || session.current.lat == nil
+    }
+
+    /// 不再报「距钓点中心多少米」：拖动时数字一直跳，反而是噪声，
+    /// 只保留会影响保存结果的那一句（超出阈值会拆成新钓点）
+    private var statusText: String {
+        var parts: [String] = []
+        if session.medias.count > 1 {
+            parts.append("第 \(session.index + 1)/\(session.medias.count) 项")
+        }
+        if session.overflow {
+            parts.append("保存后会拆成新钓点")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private var statusRow: some View {
         HStack(spacing: 5) {
-            Image(systemName: session.overflow ? "exclamationmark.triangle.fill" : "location.fill")
-                .font(.system(size: 10.5))
-                .foregroundColor(session.overflow ? Theme.danger : Theme.primary)
+            if !statusText.isEmpty {
+                Image(systemName: session.overflow ? "exclamationmark.triangle.fill" : "location.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(session.overflow ? Theme.danger : Theme.primary)
 
-            Text(session.overflow
-                 ? "第 \(session.index + 1)/\(session.medias.count) 项 · 距钓点 \(session.distance) 米，保存后会拆成新钓点"
-                 : "第 \(session.index + 1)/\(session.medias.count) 项 · 距钓点中心 \(session.distance) 米")
-                .font(.system(size: 11))
-                .foregroundColor(session.overflow ? Theme.danger : Theme.ink2)
-                .lineLimit(2)
+                Text(statusText)
+                    .font(.system(size: 11))
+                    .foregroundColor(session.overflow ? Theme.danger : Theme.ink2)
+                    .lineLimit(1)
+            }
 
             Spacer(minLength: 4)
 

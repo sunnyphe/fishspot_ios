@@ -69,21 +69,6 @@ struct SpotsMapView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
 
-                if adjust != nil {
-                    HStack {
-                        Text("拖动大头针，或点地图任意位置")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(Theme.ink2)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Capsule())
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                }
-
                 Spacer(minLength: 0)
 
                 // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
