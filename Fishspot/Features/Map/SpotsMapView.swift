@@ -15,6 +15,8 @@ struct SpotsMapView: View {
     @State private var focusToken = 0
     /// 居中时铺开的范围：看钓点 12km，定位到自己 4km
     @State private var focusSpan: CLLocationDistance = 12000
+    /// 本次居中是否保持当前缩放（列表点钓点、详情页跳地图都要保持）
+    @State private var focusKeepsZoom = false
     @State private var showMapAppChoice = false
     /// 在地图卡片上就地调素材坐标：不弹新地图，就用当前这张图
     @State private var adjust: AdjustSession?
@@ -44,6 +46,7 @@ struct SpotsMapView: View {
                 focus: focusCoordinate,
                 focusToken: focusToken,
                 focusSpan: focusSpan,
+                focusKeepsZoom: focusKeepsZoom,
                 initialCenter: MapCameraStore.lastCenter,
                 initialSpan: MapCameraStore.lastSpan ?? 12000,
                 onRegionChange: { center, span in
@@ -190,6 +193,7 @@ struct SpotsMapView: View {
             listOpen = false
         }
         focusSpan = 4000
+        focusKeepsZoom = false
         focusCoordinate = ChinaCoord.wgsFromDevice(coordinate)
         focusToken += 1
     }
@@ -200,8 +204,8 @@ struct SpotsMapView: View {
               let spot = app.spots.first(where: { $0.key == key }) else { return }
         selected = spot
         if let c = spot.coordinate {
-            // 沿用上次离开地图时的缩放，只把中心挪到这个钓点。
-            // 之前这里固定 2.5km，等于每次从详情页回来都强行改掉用户调好的缩放。
+            // 有历史视野就只挪中心、完全不动缩放；从没打开过地图才给一个近景。
+            focusKeepsZoom = MapCameraStore.lastSpan != nil
             focusSpan = MapCameraStore.focusSpan
             focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
             focusToken += 1
@@ -498,9 +502,9 @@ struct SpotsMapView: View {
             selected = spot
             savedPin = nil
             if let c = spot.coordinate {
-                // 只平移，不改缩放：沿用地图当前的跨度。
+                // 只平移，不改缩放：setCenter 会原样保留用户当前的缩放级别。
                 // 之前固定成 12km，会把用户调好的视野又拉远。
-                focusSpan = MapCameraStore.lastSpan ?? focusSpan
+                focusKeepsZoom = true
                 focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
                 focusToken += 1
             }

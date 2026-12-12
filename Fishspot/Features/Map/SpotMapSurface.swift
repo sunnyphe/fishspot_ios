@@ -67,6 +67,9 @@ struct SpotMapSurface: UIViewRepresentable {
     let focusToken: Int
     /// 居中时铺开的范围（米）：看钓点用 12km，定位到自己用 4km
     var focusSpan: CLLocationDistance = 12000
+    /// 只平移、不改缩放：为 true 时走 `setCenter`，
+    /// 避免「米数 → 经纬度跨度」来回换算把用户的缩放级别磨掉一点。
+    var focusKeepsZoom: Bool = false
     /// 上次离开地图时的中心与缩放：重建地图后先恢复到这里，再叠加本次的居中请求
     var initialCenter: CLLocationCoordinate2D? = nil
     var initialSpan: CLLocationDistance = 12000
@@ -139,10 +142,16 @@ struct SpotMapSurface: UIViewRepresentable {
         if let f = focus, context.coordinator.lastFocusToken != focusToken {
             context.coordinator.lastFocusToken = focusToken
             context.coordinator.didCenter = true
-            mv.setRegion(
-                MKCoordinateRegion(center: ChinaCoord.toMap(f), latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
-                animated: true
-            )
+            let point = ChinaCoord.toMap(f)
+            if focusKeepsZoom {
+                // 只挪中心：MKMapView 会保留当前 region 的 span
+                mv.setCenter(point, animated: true)
+            } else {
+                mv.setRegion(
+                    MKCoordinateRegion(center: point, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
+                    animated: true
+                )
+            }
         }
 
         // 首次进入：优先恢复上次离开时的视野（缩放不变），没有记录才以第一个钓点为圆心
