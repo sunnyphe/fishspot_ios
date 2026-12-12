@@ -7,8 +7,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.11"
-    CURRENT_PROJECT_VERSION: "91"
+    MARKETING_VERSION: "1.10.12"
+    CURRENT_PROJECT_VERSION: "92"
     SWIFT_VERSION: "5.0"
 targets:
   Fishspot:
@@ -42,7 +42,7 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIUserInterfaceStyle: Light
-        NSPhotoLibraryUsageDescription: 选择照片或视频，上传到你的钓点相册。
+        NSPhotoLibraryUsageDescription: 选择照片或视频导入你的钓点相册，并读取拍摄位置用于生成钓点。
         NSLocationWhenInUseUsageDescription: 在地图上标出你的位置，方便查看附近钓点。
         LSApplicationQueriesSchemes:
           - iosamap

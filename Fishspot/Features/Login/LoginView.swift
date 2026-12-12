@@ -26,7 +26,7 @@ struct LoginView: View {
     @State private var cdTask: Task<Void, Never>?
     @State private var legalDoc: LegalDoc?
 
-    private let lead = "上传照片、视频，小包钓点将自动读取照片或视频定位信息，形成你的专属钓点集。一个相册即是一个钓点。"
+    private let lead = "导入照片、视频，小包钓点将自动读取照片或视频定位信息，形成你的专属钓点集。一个相册即是一个钓点。"
 
     var body: some View {
         ScrollView(showsIndicators: false) {

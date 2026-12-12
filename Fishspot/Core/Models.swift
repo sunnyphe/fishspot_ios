@@ -330,7 +330,10 @@ extension Spot {
             coverUrl: coverUrl,
             media: media ?? self.media,
             uuid: uuid,
-            updatedTs: updatedTs
+            updatedTs: updatedTs,
+            // kind 必须原样带上：漏掉它会让「无定位照片/视频」在本地改名/加星后
+            // 变回普通钓点，跑到地图上去
+            kind: kind
         )
     }
 }

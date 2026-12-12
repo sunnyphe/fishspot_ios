@@ -66,8 +66,9 @@ final class AppState: ObservableObject {
     @Published var loading = false
     @Published var toast: String?
     @Published var openedSpot: Spot?
-    /// 从详情页「在地图中查看」跳过来时要居中的钓点
-    @Published var focusSpotID: Int?
+    /// 从详情页「在地图中查看」跳过来时要选中的钓点。用 key（uuid）而不是 id：
+    /// 本地新建的钓点 id 都是 0，拿 id 会跳到另一个新钓点上去。
+    @Published var focusSpotKey: String?
     @Published var showProfile = false
     @Published var showUpload = false
     @Published var justLoggedIn = false
@@ -109,7 +110,8 @@ final class AppState: ObservableObject {
         ["全部", "星标"] + facets.map { $0.name }
     }
 
-    var filteredSpots: [Spot] {        var list = spots
+    var filteredSpots: [Spot] {
+        var list = spots
         if filter == "星标" {
             list = list.filter { $0.starOn || (($0.starredMedia ?? 0) > 0) }
         } else if filter != "全部" {
@@ -158,12 +160,16 @@ final class AppState: ObservableObject {
     }
 
     func markFreshSpot(_ key: String) {
+        // 上一批已经过期就先清空：否则新导入会把几小时前的「新建」标记一起复活，
+        // 那些相册会莫名其妙又置顶、又打角标
+        if Date().timeIntervalSince(freshStamp) >= 300 { freshSpotKeys.removeAll() }
         freshStamp = Date()
         if !freshSpotKeys.contains(key) { freshSpotKeys.append(key) }
     }
 
     /// 新导入的素材落进了已存在的相册：效果等同于「刚新建」，同样临时置顶
     func markBumpedSpot(_ key: String) {
+        if Date().timeIntervalSince(bumpStamp) >= 300 { bumpedSpotKeys.removeAll() }
         bumpStamp = Date()
         if !bumpedSpotKeys.contains(key) { bumpedSpotKeys.append(key) }
     }
@@ -417,6 +423,9 @@ final class AppState: ObservableObject {
 
     func deleteSpot(_ spot: Spot) async {
         guard let uuid = spot.uuid, !uuid.isEmpty else { showToast("这条数据还没同步好"); return }
+        // 先停掉这个相册还没传完的任务：否则相册删了，队列还在把里面的素材往上送，
+        // 服务端会按 spotUuid 把钓点重新建出来
+        UploadManager.shared.cancelPending(forSpot: uuid)
         // 相册删了，本机那几张压缩版也没用了
         for m in spot.items {
             if let u = m.uuid, !u.isEmpty { LocalPreview.removePoster(mediaUuid: u) }

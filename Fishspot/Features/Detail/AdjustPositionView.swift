@@ -23,7 +23,7 @@ struct AdjustPositionView: View {
     init(spot: Spot, media: MediaItem, medias: [MediaItem]? = nil) {
         self.spot = spot
         var list = medias ?? [media]
-        if !list.contains(where: { $0.id == media.id }) { list.insert(media, at: 0) }
+        if !list.contains(where: { $0.key == media.key }) { list.insert(media, at: 0) }
         self.medias = list.isEmpty ? [media] : list
         _current = State(initialValue: media)
         let lat = media.lat ?? spot.lat ?? 0
@@ -151,7 +151,7 @@ struct AdjustPositionView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(m.id == current.id ? Theme.primary : Color.clear, lineWidth: 2)
+                                                .strokeBorder(m.key == current.key ? Theme.primary : Color.clear, lineWidth: 2)
                                         )
 
                                     Text("\(i + 1)")
@@ -223,11 +223,11 @@ struct AdjustPositionView: View {
     }
 
     private var indexOfCurrent: Int {
-        medias.firstIndex(where: { $0.id == current.id }) ?? 0
+        medias.firstIndex(where: { $0.key == current.key }) ?? 0
     }
 
     private func pick(_ m: MediaItem) {
-        guard m.id != current.id else { return }
+        guard m.key != current.key else { return }
         current = m
         let lat = m.lat ?? spot.lat ?? 0
         let lng = m.lng ?? spot.lng ?? 0

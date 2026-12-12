@@ -252,7 +252,7 @@ struct AlbumView: View {
             Image(systemName: "fish")
                 .font(.system(size: 34))
                 .foregroundColor(Theme.ink2.opacity(0.35))
-            Text(app.query.isEmpty ? "还没有钓点，点右上角上传添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
+            Text(app.query.isEmpty ? "还没有钓点，点右上角「导入」添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
                 .font(.system(size: 13))
                 .foregroundColor(Theme.ink2)
                 .multilineTextAlignment(.center)
@@ -358,7 +358,8 @@ struct SpotCard: View {
                             .clipShape(Capsule())
                     }
                 }
-                Text(spot.latest ?? "")
+                // 服务端给的是「2026-12-10 21:53:00」，列表里只需要「12-10 21:53」
+                Text(shortTime(spot.latest))
                     .font(.system(size: 11))
                     .foregroundColor(Theme.ink2)
             }
@@ -448,6 +449,14 @@ struct SpotCard: View {
                 .background(Theme.primary)
                 .clipShape(Capsule())
         }
+    }
+
+    /// 「2026-12-10 21:53:00」→「12-10 21:53」；不是预期格式就原样返回
+    private func shortTime(_ t: String?) -> String {
+        guard let t = t, t.count >= 16 else { return t ?? "" }
+        let start = t.index(t.startIndex, offsetBy: 5)
+        let end = t.index(t.startIndex, offsetBy: 16)
+        return String(t[start..<end])
     }
 
     private var cover: some View {

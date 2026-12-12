@@ -4,7 +4,9 @@ import UIKit
 
 /// 地图上的一个钓点标注
 final class SpotAnnotation: NSObject, MKAnnotation {
-    let spotID: Int
+    /// 钓点的稳定标识：本地新建、还没被服务端确认的钓点 id 都是 0，
+    /// 用 id 做集合比较会让几个新钓点互相覆盖（选中/高亮/居中全串台）。
+    let spotKey: String
     let title: String?
     let subtitle: String?
     let count: Int
@@ -13,7 +15,7 @@ final class SpotAnnotation: NSObject, MKAnnotation {
 
     init?(spot: Spot) {
         guard let c = spot.coordinate else { return nil }
-        spotID = spot.id
+        spotKey = spot.key
         title = spot.name
         subtitle = spot.place
         count = spot.count
@@ -58,7 +60,7 @@ final class MapSavedPin: NSObject, MKAnnotation {
 /// SwiftUI 的 MapStyle 里 `.hybrid` 要 iOS 17，`.imagery` 又不带注记。
 struct SpotMapSurface: UIViewRepresentable {
     let spots: [Spot]
-    let selectedID: Int?
+    let selectedKey: String?
     let mapType: MKMapType
     /// 需要居中到某个坐标（从详情页「在地图中查看」、点列表项、或「定位到我」）
     let focus: CLLocationCoordinate2D?
@@ -77,7 +79,7 @@ struct SpotMapSurface: UIViewRepresentable {
     var savedPin: CLLocationCoordinate2D? = nil
     /// 拖动大头针或点地图都会回这里
     var onAdjustMove: ((CLLocationCoordinate2D) -> Void)? = nil
-    let onSelect: (Int) -> Void
+    let onSelect: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -111,19 +113,19 @@ struct SpotMapSurface: UIViewRepresentable {
 
         // 增量更新标注：只在集合或坐标变化时增删，避免每次选中都重建（重建会闪）
         let want = spots.compactMap { SpotAnnotation(spot: $0) }
-        let wantIDs = Set(want.map { $0.spotID })
+        let wantKeys = Set(want.map { $0.spotKey })
         let have = mv.annotations.compactMap { $0 as? SpotAnnotation }
-        let haveIDs = Set(have.map { $0.spotID })
+        let haveKeys = Set(have.map { $0.spotKey })
 
         // 素材调坐标后服务端会重算钓点质心（只剩一条素材时甚至整体挪点），
-        // ID 没变但位置变了——不重建的话标记会停在旧位置，看起来像没保存成功
+        // key 没变但位置变了——不重建的话标记会停在旧位置，看起来像没保存成功
         let moved = have.contains { old in
-            guard let now = want.first(where: { $0.spotID == old.spotID }) else { return false }
+            guard let now = want.first(where: { $0.spotKey == old.spotKey }) else { return false }
             return abs(now.coordinate.latitude - old.coordinate.latitude) > 1e-9
                 || abs(now.coordinate.longitude - old.coordinate.longitude) > 1e-9
         }
 
-        if wantIDs != haveIDs || moved {
+        if wantKeys != haveKeys || moved {
             mv.removeAnnotations(have)
             mv.addAnnotations(want)
         }
@@ -187,11 +189,11 @@ struct SpotMapSurface: UIViewRepresentable {
         // 选中态高亮（大小与颜色跟随选中）；调整中把钓点标记压暗，别抢大头针的视觉
         for case let ann as SpotAnnotation in mv.annotations {
             guard let v = mv.view(for: ann) as? MKMarkerAnnotationView else { continue }
-            let active = ann.spotID == selectedID && adjustPin == nil
+            let active = ann.spotKey == selectedKey && adjustPin == nil
             v.markerTintColor = active ? UIColor(Theme.primaryDark) : UIColor(Theme.primary)
             v.displayPriority = active ? .required : .defaultHigh
             v.transform = active ? CGAffineTransform(scaleX: 1.15, y: 1.15) : .identity
-            v.alpha = adjustPin == nil ? 1 : (ann.spotID == selectedID ? 0.0 : 0.35)
+            v.alpha = adjustPin == nil ? 1 : (ann.spotKey == selectedKey ? 0.0 : 0.35)
         }
     }
 
@@ -327,7 +329,7 @@ struct SpotMapSurface: UIViewRepresentable {
             // 调整中不要再切卡片，否则一个误触点就退出了调整
             guard parent.adjustPin == nil else { return }
             guard let ann = view.annotation as? SpotAnnotation else { return }
-            parent.onSelect(ann.spotID)
+            parent.onSelect(ann.spotKey)
         }
 
         func mapView(_ mapView: MKMapView, annotationView view: MKAnnotationView,

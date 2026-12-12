@@ -281,6 +281,14 @@ final class UploadManager: ObservableObject {
         notifyLocalChange()
     }
 
+    /// 相册被删除：把它还没传完的任务一并取消（原片与封面一起清掉）。
+    /// 不取消的话，队列会继续把素材传上去，服务端按 spotUuid 又把钓点建回来。
+    func cancelPending(forSpot uuid: String) {
+        guard !uuid.isEmpty else { return }
+        let ids = tasks.filter { $0.spotUuid == uuid && $0.isPending }.map { $0.id }
+        for id in ids { cancel(id) }
+    }
+
     func clearFinished() {
         guard tasks.contains(where: { $0.isFinished }) else { return }
         tasks.removeAll { $0.isFinished }
@@ -507,6 +515,9 @@ final class UploadManager: ObservableObject {
         // 3) 只补没传到的分片
         for index in 0..<total {
             if received.contains(index) { continue }
+            // 任务可能已被用户取消（例如整个相册被删）：别把剩下的分片继续传上去。
+            // 返回 nil 让 drain 直接去跑下一条，而不是把整个队列判成「卡住」
+            if !tasks.contains(where: { $0.id == id }) { return nil }
             if pauseRequested { throw Failure.inactive }
             let start = index * chunkSize
             let end = min(snap.size, start + chunkSize)
@@ -534,6 +545,7 @@ final class UploadManager: ObservableObject {
         }
 
         // 4) 让服务端合并 + 抽 GPS + 生成缩略图/转码
+        if !tasks.contains(where: { $0.id == id }) { return nil }
         mutate(id) { t in
             t.status = .processing
             t.progress = 0.98

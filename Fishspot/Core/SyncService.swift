@@ -423,6 +423,12 @@ final class SyncService {
         return spots
     }
 
+    /// 这条素材是否已经落到本地快照（服务端已有记录）。
+    /// 队列里、只存在于本机的素材不在快照里，任何「改素材」的操作都应当先问这一句。
+    func hasMedia(uuid: String) -> Bool {
+        snapshot.media.contains { $0.uuid == uuid && !$0.isDeleted }
+    }
+
     func localUpdateMedia(uuid: String, fields: [String: Any]) -> [Spot] {
         guard let i = snapshot.media.firstIndex(where: { $0.uuid == uuid }) else { return spots }
         if let v = fields["title"] as? String { snapshot.media[i].title = v }
@@ -563,15 +569,17 @@ final class SyncService {
     private func applyServerEntity(entity: String, data: SyncChangeData) {
         guard let uuid = data.uuid, !uuid.isEmpty else { return }
         if entity == "spot" {
+            // 老服务端/部分更新的回包可能不带 kind：沿用本地已知的类型，
+            // 否则「无定位照片/视频」会突然变成普通钓点跑到地图上
+            let priorKind = snapshot.spots.first(where: { $0.uuid == uuid })?.kind
             let row = SyncSpot(
                 id: data.id ?? 0, uuid: uuid, name: data.name ?? "",
                 lat: data.lat, lng: data.lng, place: data.place, note: data.note,
                 star: data.star ?? 0, species: data.species ?? [],
                 isDeleted: data.isDeleted ?? false, updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0,
-                kind: data.kind)
+                kind: data.kind ?? priorKind)
             if let i = snapshot.spots.firstIndex(where: { $0.uuid == uuid }) {
-                // 删除优先：服务端已删就保持删除
-                snapshot.spots[i] = row.isDeleted ? row : row
+                snapshot.spots[i] = row
             } else {
                 snapshot.spots.append(row)
             }
@@ -649,7 +657,7 @@ final class SyncService {
                 let note = UploadManager.shared.localNote(forMedia: local.uuid, includeFinished: true)
                 let item = MediaItem(
                     id: 0, spot_id: s.id, kind: local.isVideo ? "video" : "photo",
-                    title: String(shotText.prefix(10)),
+                    title: SyncService.plainTitle(local.title, fallback: shotText),
                     shot_at: shotText, lat: s.lat, lng: s.lng,
                     species: nil, note: nil, duration: nil, star: 0,
                     storage_key: nil, thumb_key: nil, poster_key: nil,
@@ -694,6 +702,20 @@ final class SyncService {
 
     static func stampText(_ date: Date) -> String {
         stampFormatter.string(from: date)
+    }
+
+    /// 队列里存的是相册原始文件名（`IMG_4521.MOV`），服务端落库时会剥掉扩展名。
+    /// 本地这条先按同样的口径显示，上传完成、服务端版本回来后标题不会跳一下。
+    static func plainTitle(_ name: String, fallback: String) -> String {
+        let raw = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return fallback }
+        guard let dot = raw.lastIndex(of: ".") else { return raw }
+        let ext = raw[raw.index(after: dot)...]
+        // 只剥真正的扩展名：2–5 个字母（`MOV` / `jpeg` / `HEIC`），
+        // 不碰 `2026.12.07` 这种名字里的日期点
+        guard (2...5).contains(ext.count), ext.allSatisfy({ $0.isLetter }) else { return raw }
+        let stem = String(raw[..<dot])
+        return stem.isEmpty ? raw : stem
     }
 
     /// 本地队列的素材有变化（入队 / 封面生成好 / 上传完成）时重算派生结果

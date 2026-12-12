@@ -144,9 +144,11 @@ struct SpotDetailView: View {
             Button {
                 Task { await app.toggleStar(spot) }
             } label: {
-                Image(systemName: spot.isStarred ? "star.fill" : "star")
+                // 这里代表「钓点本身」的星标，用 starOn；
+                // isStarred 还包含素材星标，拿它会在钓点未加星时也显示实心星
+                Image(systemName: spot.starOn ? "star.fill" : "star")
                     .font(.system(size: 15))
-                    .foregroundColor(spot.isStarred ? Theme.accent : .white)
+                    .foregroundColor(spot.starOn ? Theme.accent : .white)
                     .frame(width: 32, height: 32)
                     .background(Color.white.opacity(0.14))
                     .clipShape(Circle())
@@ -636,7 +638,7 @@ struct SpotDetailView: View {
             }
         case .renameMedia(let s, let m):
             RenameSheet(title: "修改素材名称",
-                        hint: "默认名称取拍摄日期，同日多条自动追加序号（1–20 字）",
+                        hint: "名称默认取素材的原始文件名，可改成更好记的名字（1–20 字）",
                         initial: m.title ?? "") { title in
                 Task { await app.renameMedia(m, in: s, to: title) }
             }
@@ -686,7 +688,8 @@ struct SpotDetailView: View {
     }
 
     private func goToMap() {
-        app.focusSpotID = spot.id
+        // 用 key 而不是 id：本地新建的钓点 id 都是 0
+        app.focusSpotKey = spot.key
         app.tab = .map
         close()
     }
@@ -710,13 +713,13 @@ private enum EditRoute: Identifiable {
 
     var id: String {
         switch self {
-        case .renameSpot(let s): return "rs-\(s.id)"
-        case .renameMedia(let s, let m): return "rm-\(s.id)-\(m.id)"
-        case .spotSpecies(let s): return "ss-\(s.id)"
-        case .mediaSpecies(let s, let m): return "ms-\(s.id)-\(m.id)"
-        case .spotNote(let s): return "sn-\(s.id)"
-        case .mediaNote(let s, let m): return "mn-\(s.id)-\(m.id)"
-        case .adjust(let s, let m): return "ad-\(s.id)-\(m.id)"
+        case .renameSpot(let s): return "rs-\(s.key)"
+        case .renameMedia(let s, let m): return "rm-\(s.key)-\(m.key)"
+        case .spotSpecies(let s): return "ss-\(s.key)"
+        case .mediaSpecies(let s, let m): return "ms-\(s.key)-\(m.key)"
+        case .spotNote(let s): return "sn-\(s.key)"
+        case .mediaNote(let s, let m): return "mn-\(s.key)-\(m.key)"
+        case .adjust(let s, let m): return "ad-\(s.key)-\(m.key)"
         }
     }
 }

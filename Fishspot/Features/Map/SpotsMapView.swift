@@ -39,7 +39,7 @@ struct SpotsMapView: View {
         ZStack(alignment: .bottom) {
             SpotMapSurface(
                 spots: pinned,
-                selectedID: selected?.id,
+                selectedKey: selected?.key,
                 mapType: satellite ? .hybrid : .standard,
                 focus: focusCoordinate,
                 focusToken: focusToken,
@@ -53,9 +53,9 @@ struct SpotsMapView: View {
                     guard adjust != nil else { return }
                     updateAdjust { $0.pin = c }
                 }
-            ) { id in
+            ) { key in
                 guard adjust == nil else { return }
-                guard let spot = pinned.first(where: { $0.id == id }) else { return }
+                guard let spot = pinned.first(where: { $0.key == key }) else { return }
                 savedPin = nil
                 withAnimation(.easeOut(duration: 0.18)) { selected = spot }
             }
@@ -123,13 +123,19 @@ struct SpotsMapView: View {
             Text("小包钓点只在地图页定位到你附近。请在「设置 → 隐私与安全性 → 定位服务」里允许小包钓点使用定位。")
         }
         .onAppear { applyFocusIfNeeded() }
-        .onChange(of: app.focusSpotID) { _ in applyFocusIfNeeded() }
+        .onChange(of: app.focusSpotKey) { _ in applyFocusIfNeeded() }
         .onChange(of: locator.fixToken) { _ in
             if let c = locator.coordinate { center(on: c) }
         }
-        .onChange(of: app.openedSpot?.id) { id in
+        .onChange(of: app.openedSpot?.key) { key in
             // 进详情页就把调整态收掉，回来时不残留一根没保存的针
-            if id != nil, adjust != nil { stopAdjust() }
+            if key != nil, adjust != nil { stopAdjust() }
+        }
+        .onChange(of: app.spots) { list in
+            // 同步/上传完成会整批换掉 spots：选中卡片跟着换成同一条的最新版本，
+            // 否则封面、素材数会停在打开地图那一刻
+            guard let key = selected?.key else { return }
+            selected = list.first(where: { $0.key == key })
         }
     }
 
@@ -185,14 +191,15 @@ struct SpotsMapView: View {
 
     /// 详情页点「在地图中查看」时，选中并居中该钓点
     private func applyFocusIfNeeded() {
-        guard let id = app.focusSpotID, let spot = app.spots.first(where: { $0.id == id }) else { return }
+        guard let key = app.focusSpotKey,
+              let spot = app.spots.first(where: { $0.key == key }) else { return }
         selected = spot
         if let c = spot.coordinate {
             focusSpan = 12000
             focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
             focusToken += 1
         }
-        app.focusSpotID = nil
+        app.focusSpotKey = nil
     }
 
     // MARK: - 图层切换
@@ -301,7 +308,11 @@ struct SpotsMapView: View {
     /// 进入调整态：不新开地图、也不改缩放，视野完全交给用户
     private func startAdjust(_ spot: Spot) {
         guard let session = AdjustSession(spot: spot) else {
-            app.showToast("这个钓点还没有素材")
+            // 本地待上传的素材还没有服务端记录，改坐标无处可落；
+            // 说清楚原因，别让用户以为是「这个钓点没有素材」
+            app.showToast(spot.items.isEmpty
+                          ? "这个钓点还没有素材"
+                          : "素材还在上传，传完才能调整坐标")
             return
         }
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
@@ -333,7 +344,7 @@ struct SpotsMapView: View {
         let spot = session.spot
         let media = session.current
         let pin = session.pin
-        let keep = spot.id
+        let keep = spot.key
 
         Task {
             let r = await MediaPositionSave.run(media: media, pin: pin, spot: spot, app: app)
@@ -355,7 +366,7 @@ struct SpotsMapView: View {
                 withAnimation(.easeOut(duration: 0.25)) { savedPin = nil }
             }
             // 坐标变了甚至拆出了新钓点，卡片要指向刷新后的同一条
-            if let again = app.spots.first(where: { $0.id == keep }) {
+            if let again = app.spots.first(where: { $0.key == keep }) {
                 selected = again
             } else {
                 selected = nil
@@ -511,7 +522,7 @@ struct SpotsMapView: View {
 
                 Spacer(minLength: 0)
 
-                if selected?.id == spot.id {
+                if selected?.key == spot.key {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 13))
                         .foregroundColor(Theme.primary)

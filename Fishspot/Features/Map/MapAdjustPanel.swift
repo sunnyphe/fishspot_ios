@@ -18,7 +18,9 @@ struct AdjustSession {
     var saving = false
 
     init?(spot: Spot, medias: [MediaItem]? = nil) {
-        let list = medias ?? spot.items
+        // 还只在手机上传队列里的素材没有服务端记录，坐标改在本地也传不上去；
+        // 直接把它们排除，避免「保存成功」但什么都没发生
+        let list = (medias ?? spot.items).filter { !$0.isLocalOnly }
         guard let first = list.first else { return nil }
         self.spot = spot
         self.medias = list
@@ -54,7 +56,8 @@ struct AdjustSession {
     }
 
     mutating func pick(_ m: MediaItem) {
-        guard let i = medias.firstIndex(where: { $0.id == m.id }) else { return }
+        // 用 key（uuid）而不是 id：本地待上传素材的 id 都是 0
+        guard let i = medias.firstIndex(where: { $0.key == m.key }) else { return }
         index = i
         pin = AdjustSession.pin(for: m, in: spot)
     }
@@ -75,13 +78,17 @@ enum MediaPositionSave {
                     app: AppState) async -> (message: String, ok: Bool) {
         let target: [String: Double] = ["lat": pin.latitude, "lng": pin.longitude]
 
-        // 断网也不丢：先写本地队列，界面立刻按新坐标算距离
-        var queued = false
-        if let uuid = media.uuid, !uuid.isEmpty {
-            _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: target)
-            app.applySyncResult()
-            queued = true
+        // 还在上传队列里的素材：服务端没有这条记录，PATCH /api/media/0 只会失败。
+        // 直接说明原因，别让用户以为保存成功了（本地队列也不存坐标，改了也没用）
+        guard !media.isLocalOnly, media.id != 0,
+              let uuid = media.uuid, !uuid.isEmpty,
+              SyncService.shared.hasMedia(uuid: uuid) else {
+            return ("素材还在上传，传完才能调整坐标", false)
         }
+
+        // 断网也不丢：先写本地队列，界面立刻按新坐标算距离
+        _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: target)
+        app.applySyncResult()
 
         do {
             let r: MoveMediaResponse = try await APIClient.shared.patch("/api/media/\(media.id)", json: target)
@@ -91,11 +98,9 @@ enum MediaPositionSave {
             if r.moved == true { return ("这个钓点只有这一项素材，钓点位置已一并更新", true) }
             return ("位置已保存", true)
         } catch {
-            if queued {
-                Task { await SyncService.shared.syncNow(); app.applySyncResult() }
-                return ("已保存到本地，联网后自动同步", true)
-            }
-            return (error.localizedDescription, false)
+            // 本地已经改好并入队，网络恢复后由 sync 补上
+            Task { await SyncService.shared.syncNow(); app.applySyncResult() }
+            return ("已保存到本地，联网后自动同步", true)
         }
     }
 }
@@ -163,7 +168,7 @@ struct MapAdjustPanel: View {
                 HStack(spacing: 6) {
                     ForEach(Array(session.medias.enumerated()), id: \.element.key) { i, m in
                         Button {
-                            guard m.id != session.current.id else { return }
+                            guard m.key != session.current.key else { return }
                             onPick(m)
                         } label: {
                             ZStack(alignment: .topLeading) {
@@ -173,7 +178,7 @@ struct MapAdjustPanel: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(m.id == session.current.id ? Theme.primary : Color.clear,
+                                            .strokeBorder(m.key == session.current.key ? Theme.primary : Color.clear,
                                                           lineWidth: 2)
                                     )
 
@@ -216,7 +221,7 @@ struct MapAdjustPanel: View {
                 .padding(.vertical, 1)
             }
             .onAppear { proxy.scrollTo(session.current.key, anchor: .center) }
-            .onChange(of: session.current.id) { _ in
+            .onChange(of: session.current.key) { _ in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(session.current.key, anchor: .center) }
             }
         }
