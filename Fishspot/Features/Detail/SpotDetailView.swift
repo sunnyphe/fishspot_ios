@@ -30,6 +30,8 @@ struct SpotDetailView: View {
     @State private var originalLoadToken = UUID()
     /// 正在从本机档案读回原图（解码中）：这时不要闪一下「原图」按钮
     @State private var restoringOriginal = false
+    /// 当前这份原图属于哪条素材：TabView 换页的那一帧里，旧状态不能被新页误用
+    @State private var originalMediaKey: String?
     /// 边缘右滑返回：跟手位移与「是否从边缘起手」的标记
     @State private var edgeDX: CGFloat = 0
     @State private var edgeDragging = false
@@ -291,7 +293,10 @@ struct SpotDetailView: View {
     @ViewBuilder
     private var originalControl: some View {
         if let m = current {
-            switch originalState {
+            // 换页的那一帧里，状态还可能是上一条素材的：
+            // key 对不上就按「没有原图状态」处理，避免新页闪出旧图或错误的按钮。
+            let state: OriginalState = originalMediaKey == m.key ? originalState : .idle
+            switch state {
             case .ready:
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.seal.fill")
@@ -399,7 +404,8 @@ struct SpotDetailView: View {
 
             // 微信式原图加载：压缩版不撤走，只在上面压一层进度，
             // 下完再淡入原图，避免中间出现一整块黑屏。
-            if isCurrent, case .loading(let progress) = originalState {
+            if isCurrent, originalMediaKey == media.key,
+               case .loading(let progress) = originalState {
                 originalLoadingOverlay(progress, isVideo: media.isVideo)
             }
         }
@@ -410,7 +416,7 @@ struct SpotDetailView: View {
     private func photoPage(_ media: MediaItem, isCurrent: Bool) -> some View {
         // TabView 会同时建出相邻页：原图状态只属于当前这一条，
         // 不加 isCurrent 的话相邻页会错误地显示当前这张原图。
-        if isCurrent, case .ready = originalState {
+        if isCurrent, originalMediaKey == media.key, case .ready = originalState {
             if let img = originalImage {
                 Image(uiImage: img)
                     .resizable()
@@ -441,13 +447,14 @@ struct SpotDetailView: View {
 
     @ViewBuilder
     private func videoPage(_ media: MediaItem, isCurrent: Bool) -> some View {
-        if isCurrent, case .ready = originalState, let url = originalVideoURL {
+        if isCurrent, originalMediaKey == media.key,
+           case .ready = originalState, let url = originalVideoURL {
             VideoSurface(path: nil,
                          poster: media.thumbPath,
                          localURL: url,
                          posterLocal: media.localPoster,
                          isActive: isCurrent)
-        } else if isCurrent, case .loading = originalState {
+        } else if isCurrent, originalMediaKey == media.key, case .loading = originalState {
             // 原片下载期间先停在封面上，不要把压缩版视频继续播下去
             if media.thumbPath != nil || media.localPoster != nil {
                 RemoteImage(path: media.thumbPath, contentMode: .fit,
@@ -499,6 +506,7 @@ struct SpotDetailView: View {
     /// 照片与视频走同一套状态机，进度里显示字节百分比。
     private func startOriginalLoad(_ media: MediaItem) {
         cancelOriginalLoad()
+        originalMediaKey = media.key
 
         // 还在队列里的素材，localPath 就是原片，不需要下载
         if let local = localFileURL(media) {
@@ -599,7 +607,8 @@ struct SpotDetailView: View {
     /// 都没有才保持压缩版，等用户自己点「原图」。
     private func restoreOriginalIfAvailable(_ media: MediaItem?) {
         guard let media, !restoringOriginal else { return }
-        if case .loading = originalState { return }
+        if case .loading = originalState, originalMediaKey == media.key { return }
+        originalMediaKey = media.key
 
         if let local = localFileURL(media) {
             if media.isVideo {
@@ -648,7 +657,12 @@ struct SpotDetailView: View {
     /// 典型场景：上传完成时队列把原片移进档案，`localPath` 变成 nil。
     private func refreshOriginalAfterMediaChange(_ media: MediaItem?) {
         guard let media else { return }
-        if case .loading = originalState { return }
+        if case .loading = originalState, originalMediaKey == media.key { return }
+        if originalMediaKey != media.key {
+            cancelOriginalLoad()
+            restoreOriginalIfAvailable(media)
+            return
+        }
 
         switch originalState {
         case .ready:
@@ -691,6 +705,7 @@ struct SpotDetailView: View {
         originalImage = nil
         originalLocalPath = nil
         originalState = .idle
+        originalMediaKey = nil
         restoringOriginal = false
     }
 
