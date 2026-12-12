@@ -408,21 +408,28 @@ struct SpotsMapView: View {
 
             if listOpen {
                 searchRow
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(pinned.indices, id: \.self) { i in
-                            listRow(pinned[i])
-                            Divider().overlay(Theme.line).padding(.leading, 64)
-                        }
-                        if pinned.isEmpty {
-                            Text("还没有钓点，去导入第一处素材吧")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(Theme.ink2)
-                                .padding(.vertical, 24)
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(pinned, id: \.key) { spot in
+                                listRow(spot)
+                                    .id(spot.key)
+                                Divider().overlay(Theme.line).padding(.leading, 64)
+                            }
+                            if pinned.isEmpty {
+                                Text("还没有钓点，去导入第一处素材吧")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(Theme.ink2)
+                                    .padding(.vertical, 24)
+                            }
                         }
                     }
+                    .frame(maxHeight: 260)
+                    // 打开列表时滚到当前选中的相册；列表本身是懒加载的，
+                    // 等一帧再滚，否则靠后的行还没有 id 可定位。
+                    .onAppear { scrollListToSelected(proxy) }
+                    .onChange(of: selected?.key) { _ in scrollListToSelected(proxy) }
                 }
-                .frame(maxHeight: 260)
             }
         }
         .background(.regularMaterial)
@@ -430,6 +437,19 @@ struct SpotsMapView: View {
         .shadow(color: Theme.ink.opacity(0.12), radius: 10, x: 0, y: -2)
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
+    }
+
+    /// 「钓点分布」展开后，把当前选中的相册滚到列表中间。
+    /// 选中项可能被搜索过滤掉，`scrollTo` 找不到 id 时什么也不做。
+    private func scrollListToSelected(_ proxy: ScrollViewProxy) {
+        guard let key = selected?.key,
+              pinned.contains(where: { $0.key == key }) else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            withAnimation(.easeOut(duration: 0.22)) {
+                proxy.scrollTo(key, anchor: .center)
+            }
+        }
     }
 
     private var searchRow: some View {
@@ -478,8 +498,9 @@ struct SpotsMapView: View {
             selected = spot
             savedPin = nil
             if let c = spot.coordinate {
-                // 回到看钓点的常规视野（「定位到我」会把跨度压到 4km）
-                focusSpan = 12000
+                // 只平移，不改缩放：沿用地图当前的跨度。
+                // 之前固定成 12km，会把用户调好的视野又拉远。
+                focusSpan = MapCameraStore.lastSpan ?? focusSpan
                 focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
                 focusToken += 1
             }

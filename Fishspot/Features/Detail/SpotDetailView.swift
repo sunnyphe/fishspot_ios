@@ -28,6 +28,8 @@ struct SpotDetailView: View {
     @State private var originalTask: Task<Void, Never>?
     /// 每次点「原图」换一个 token：取消后旧任务即使晚到回调也不会改到新状态
     @State private var originalLoadToken = UUID()
+    /// 正在从本机档案读回原图（解码中）：这时不要闪一下「原图」按钮
+    @State private var restoringOriginal = false
     /// 边缘右滑返回：跟手位移与「是否从边缘起手」的标记
     @State private var edgeDX: CGFloat = 0
     @State private var edgeDragging = false
@@ -87,20 +89,34 @@ struct SpotDetailView: View {
         .offset(x: edgeDX)
         .simultaneousGesture(edgeBackGesture)
         .task {
+            // 本机已经有的原图 / 原片（本地导入、或之前点过「原图」）先直接切过去，
+            // 不要等网络续签完成才开始读盘。
+            restoreOriginalIfAvailable(current)
+
             // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
             // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
             await APIClient.shared.ensureFreshMediaToken()
             await app.refreshSpot(spot.id)
             if index >= medias.count { index = 0 }
+            // 同步可能把「本地待上传」换成服务端记录，素材的本地路径会变；
+            // 同步完成后再按最新数据决定一次用原图还是压缩版。
+            refreshOriginalAfterMediaChange(current)
             prefetchLocalVideos()
         }
         .onChange(of: medias.count) { n in
             if index >= n { index = max(0, n - 1) }
         }
         .onChange(of: index) { _ in
-            // 换一张素材就回到压缩版：原图是「这一次看」的选择，不该带到下一条
+            // 换一条素材：先取消上一条未完成的下载，再判断新这条本机有没有原图。
+            // 有就直接用原图（不再是「这一次看」的临时状态）。
             cancelOriginalLoad()
+            restoreOriginalIfAvailable(current)
             prefetchLocalVideos()
+        }
+        .onChange(of: current) { m in
+            // 上传完成等同步会原地替换同一条素材（本地路径变成 nil）；
+            // 此时若正靠队列里的原片预览，要换成档案里的那一份。
+            refreshOriginalAfterMediaChange(m)
         }
         .onDisappear {
             cancelOriginalLoad()
@@ -328,7 +344,8 @@ struct SpotDetailView: View {
                 .buttonStyle(.plain)
 
             case .idle:
-                if canShowOriginal(m) {
+                // 从本机档案读回原图时不要闪一下按钮；读出来就直接是 .ready
+                if !restoringOriginal, canShowOriginal(m) {
                     Button {
                         startOriginalLoad(m)
                     } label: {
@@ -521,9 +538,22 @@ struct SpotDetailView: View {
                         TransferCenter.shared.cancel(job)
                         return
                     }
-                    originalVideoURL = tmp
-                    originalState = .ready
-                    TransferCenter.shared.finish(job)
+                    // 搬进原片档案：既能让后续预览直接复用，也给临时文件补上扩展名。
+                    // AVPlayer 对无扩展名的临时文件经常认不出容器，表现就是「下完了不能播」。
+                    let installed = OriginalStore.installVideo(
+                        tempURL: tmp,
+                        mediaUuid: media.uuid,
+                        storageKey: media.storage_key
+                    )
+                    if let installed {
+                        originalVideoURL = installed
+                        originalState = .ready
+                        TransferCenter.shared.finish(job)
+                    } else {
+                        try? FileManager.default.removeItem(at: tmp)
+                        originalState = .failed("原片保存失败，请重试")
+                        TransferCenter.shared.finish(job, error: "原片保存失败")
+                    }
                 } else {
                     let data = try await APIClient.shared.mediaData(path: key) { p in
                         Task { @MainActor in
@@ -531,10 +561,18 @@ struct SpotDetailView: View {
                         }
                     }
                     try Task.checkCancellation()
-                    let img = Self.decodeOriginal(data)
                     guard token == originalLoadToken, current?.key == mediaKey else {
                         TransferCenter.shared.cancel(job)
                         return
+                    }
+                    // 先落盘再解码：只要用户成功看过一次原图，
+                    // 之后换页、重进详情都直接读本机，不会再出现「原图」按钮。
+                    _ = OriginalStore.saveImage(data: data,
+                                                 mediaUuid: media.uuid,
+                                                 storageKey: media.storage_key)
+                    let img = Self.decodeOriginal(data)
+                    if img == nil {
+                        OriginalStore.remove(for: media)
                     }
                     withAnimation(.easeOut(duration: 0.2)) {
                         originalImage = img
@@ -555,6 +593,82 @@ struct SpotDetailView: View {
         }
     }
 
+    /// 本机已经有原图 / 原片就自动切过去：
+    /// 1. 队列里还没传完的素材——导入时 App 里存的就是原图；
+    /// 2. `OriginalStore` 里已经落盘的（之前点过「原图」，或本地导入上传完成后归档的）。
+    /// 都没有才保持压缩版，等用户自己点「原图」。
+    private func restoreOriginalIfAvailable(_ media: MediaItem?) {
+        guard let media, !restoringOriginal else { return }
+        if case .loading = originalState { return }
+
+        if let local = localFileURL(media) {
+            if media.isVideo {
+                originalVideoURL = local
+            } else {
+                originalLocalPath = local.path
+            }
+            originalState = .ready
+            return
+        }
+
+        guard let key = OriginalStore.cacheKey(mediaUuid: media.uuid,
+                                               storageKey: media.storage_key),
+              let file = OriginalStore.fileURL(cacheKey: key) else { return }
+
+        if media.isVideo {
+            originalVideoURL = file
+            originalState = .ready
+            return
+        }
+
+        restoringOriginal = true
+        let token = originalLoadToken
+        Task { @MainActor in
+            let img = await Task.detached(priority: .userInitiated) {
+                Self.decodeOriginal(fileURL: file)
+            }.value
+            // 只认 token：切页 / 退出会 cancel 并换 token；同一条素材被同步替换
+            // （id-0 → uuid）时位置没变，读出来的原图仍然该显示。
+            guard token == originalLoadToken else { return }
+            restoringOriginal = false
+            if let img {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    originalImage = img
+                    originalState = .ready
+                }
+            } else {
+                // 档案坏了：删掉并退回压缩版，让用户还能重新点「原图」
+                OriginalStore.remove(cacheKey: key)
+                originalState = .idle
+            }
+        }
+    }
+
+    /// 同一条素材的内容被同步更新后，重新确认原图来源是否还在。
+    /// 典型场景：上传完成时队列把原片移进档案，`localPath` 变成 nil。
+    private func refreshOriginalAfterMediaChange(_ media: MediaItem?) {
+        guard let media else { return }
+        if case .loading = originalState { return }
+
+        switch originalState {
+        case .ready:
+            // 照片已经解码在内存里就不用管；视频 / 本地路径要看文件还在不在
+            if originalImage != nil { return }
+            var missing = false
+            if let p = originalLocalPath,
+               !FileManager.default.fileExists(atPath: p) { missing = true }
+            if let u = originalVideoURL,
+               !FileManager.default.fileExists(atPath: u.path) { missing = true }
+            if !missing { return }
+            cancelOriginalLoad()
+            restoreOriginalIfAvailable(media)
+        case .idle, .failed:
+            restoreOriginalIfAvailable(media)
+        case .loading:
+            break
+        }
+    }
+
     private func updateOriginalProgress(_ progress: Double, mediaKey: String,
                                         token: UUID, job: UUID) {
         guard token == originalLoadToken, current?.key == mediaKey,
@@ -563,7 +677,8 @@ struct SpotDetailView: View {
         TransferCenter.shared.update(job, progress: progress)
     }
 
-    /// 退出详情 / 切到下一条：取消下载，删掉原片临时文件
+    /// 退出详情 / 切到下一条：取消下载。
+    /// 已经落进 `OriginalStore` 的原片不删——那是用户加载过、之后要复用的原图。
     private func cancelOriginalLoad() {
         originalLoadToken = UUID()
         originalTask?.cancel()
@@ -576,12 +691,22 @@ struct SpotDetailView: View {
         originalImage = nil
         originalLocalPath = nil
         originalState = .idle
+        restoringOriginal = false
     }
 
-    /// 原图只这一次展示，不落图片缓存；解码上限 2400px，
-    /// 既保留屏幕上看得出的细节，又不至于把一张 50MP 的照片整张摊进内存。
+    /// 原图解码上限 2400px：既保留屏幕上看得出的细节，
+    /// 又不至于把一张 50MP 的照片整张摊进内存。
     private static func decodeOriginal(_ data: Data) -> UIImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return decodeOriginal(src)
+    }
+
+    private static func decodeOriginal(fileURL: URL) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+        return decodeOriginal(src)
+    }
+
+    private static func decodeOriginal(_ src: CGImageSource) -> UIImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

@@ -428,6 +428,7 @@ final class AppState: ObservableObject {
         UploadManager.shared.cancelPending(forSpot: uuid)
         // 相册删了，本机那几张压缩版也没用了
         for m in spot.items {
+            OriginalStore.remove(for: m)
             if let u = m.uuid, !u.isEmpty { LocalPreview.removePoster(mediaUuid: u) }
         }
         _ = SyncService.shared.localDeleteSpot(uuid: uuid)
@@ -439,6 +440,7 @@ final class AppState: ObservableObject {
 
     func deleteMedia(_ media: MediaItem, spotID: Int) async {
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return }
+        OriginalStore.remove(for: media)
         _ = SyncService.shared.localDeleteMedia(uuid: uuid)
         applySyncResult()
         showToast("已删除")
@@ -505,6 +507,7 @@ final class AppState: ObservableObject {
     @discardableResult
     func removeMedia(_ media: MediaItem, from spot: Spot) async -> Bool {
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return false }
+        OriginalStore.remove(for: media)
         LocalPreview.removePoster(mediaUuid: uuid)
         _ = SyncService.shared.localDeleteMedia(uuid: uuid)
         applySyncResult()

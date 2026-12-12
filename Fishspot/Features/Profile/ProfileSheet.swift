@@ -93,6 +93,13 @@ struct ProfileSheet: View {
             }
             .buttonStyle(.plain)
             divider
+            NavigationLink {
+                LocalCacheView()
+            } label: {
+                rowContent(icon: "internaldrive", title: "本地缓存")
+            }
+            .buttonStyle(.plain)
+            divider
             row(icon: "lock.rotation", title: "修改密码") {
                 showPwd = true
             }

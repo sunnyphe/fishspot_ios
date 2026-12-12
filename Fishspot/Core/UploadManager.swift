@@ -44,6 +44,10 @@ final class UploadManager: ObservableObject {
     var pending: [UploadTask] { tasks.filter { $0.isPending } }
     var pendingCount: Int { pending.count }
     var finishedCount: Int { tasks.filter { $0.isFinished }.count }
+    /// 未完成任务占用的本机原片体积（「本地缓存」页展示）
+    var pendingBytes: Int64 {
+        pending.reduce(0) { $0 + Int64(max(0, $1.size)) }
+    }
 
     var overallProgress: Double {
         let list = pending
@@ -619,7 +623,15 @@ final class UploadManager: ObservableObject {
                 t.message = r.error ?? "上传失败"
             }
         }
-        if let t = tasks.first(where: { $0.id == id }) { store.removePayload(t) }
+        if let t = tasks.first(where: { $0.id == id }) {
+            // 本地导入的素材就是原图：上传成功后不要把队列里的原片删掉，
+            // 移进 OriginalStore，之后详情页直接按原图预览（换设备/重装则没有这份）。
+            if r.ok == true || r.duplicate == true {
+                OriginalStore.adopt(task: t, payload: store.payloadURL(t))
+            } else {
+                store.removePayload(t)
+            }
+        }
         if finishedOK { batchOK += 1 }
         persist()
         // 状态变了：相册里这条素材的「待上传 xx%」要立刻更新

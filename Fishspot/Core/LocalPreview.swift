@@ -2,14 +2,14 @@ import AVFoundation
 import ImageIO
 import UIKit
 
-/// 本机展示版缓存：**只存压缩后的兼容版**，原图 / 原片始终以服务器为准。
+/// 本机展示版缓存：**只存压缩后的兼容版**，负责「打开就能看」。
 ///
-/// - 照片：`<uuid>.jpg`，长边 1600px。相册封面、缩略图条、详情页展示都用这一张，
+/// - 照片：`<uuid>.jpg`，长边 1600px。相册封面、缩略图条、详情页默认展示都用这一张，
 ///   所以「导入完立刻能看到」，之后也不必再下载 1920 的浏览版。
 /// - 视频：`v-<uuid>.mp4`，服务端转码好的 720p H.264（`play_key`）下载到本地。
-///   详情页播的是这个文件，不走网络、不用等缓冲。
-/// - 原图：**不落盘**。用户点「原图」时才按需从服务器取（照片走 URLSession，
-///   视频走 AVPlayer 流式），退出详情页自然释放，不占长期空间。
+///   详情页默认播的是这个文件，不走网络、不用等缓冲。
+/// - 原图 / 原片：**不在这里**。用户点「原图」后才由 `OriginalStore` 落盘；
+///   一旦落盘，后续预览会跳过这里的压缩版，直接读原图。
 ///
 /// 缓存目录整体有上限（`quotaBytes`），超了按「最久没用」先删：
 /// 手机空间有限，宁可下次重新下 720p，也不要把用户相册塞满。
@@ -169,6 +169,36 @@ enum LocalPreview {
                                          remotePath: job.path,
                                          title: job.title)
         }
+    }
+
+    // MARK: - 统计 / 清理
+
+    /// 「本地缓存」页用的占用情况
+    static func usage() -> MediaCacheUsage {
+        var u = MediaCacheUsage()
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: cacheDir,
+                                                     includingPropertiesForKeys: [.fileSizeKey],
+                                                     options: [.skipsHiddenFiles]) else { return u }
+        for url in items {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            u.count += 1
+            u.bytes += Int64(size)
+            if url.lastPathComponent.hasPrefix("v-") {
+                u.videos += 1
+            } else {
+                u.photos += 1
+            }
+        }
+        return u
+    }
+
+    static func clearAll() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: cacheDir,
+                                                     includingPropertiesForKeys: nil,
+                                                     options: [.skipsHiddenFiles]) else { return }
+        for url in items { try? fm.removeItem(at: url) }
     }
 
     // MARK: - 空间回收
