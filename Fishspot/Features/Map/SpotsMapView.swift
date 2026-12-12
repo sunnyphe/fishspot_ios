@@ -195,7 +195,9 @@ struct SpotsMapView: View {
               let spot = app.spots.first(where: { $0.key == key }) else { return }
         selected = spot
         if let c = spot.coordinate {
-            focusSpan = 12000
+            // 从详情页「地图」跳过来是为了看这一处钓点，12km 的视野太大、
+            // 落点周围一片都是同色底图；压到 2.5km 能看清塘口/岸线的轮廓。
+            focusSpan = 2500
             focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
             focusToken += 1
         }

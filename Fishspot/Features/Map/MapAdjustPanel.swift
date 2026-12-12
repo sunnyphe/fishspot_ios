@@ -225,6 +225,10 @@ struct MapAdjustPanel: View {
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(session.current.key, anchor: .center) }
             }
         }
+        // 横向 ScrollView 在纵向是可伸缩的：面板挂在铺满全屏的 VStack 底部时，
+        // 多素材（有素材条）会把整块面板拉到满屏高，缩略图被摊到四角、地图被挤没。
+        // 把素材条的高度按「42pt 缩略图 + 上下各 1pt」钉死，面板才保持紧凑。
+        .frame(height: 44)
     }
 
     /// 只在还有话要说时才占一行：多素材的序号、超阈值拆分提醒、无坐标警告

@@ -285,8 +285,14 @@ struct SpotCard: View {
 
     private var gridBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            cover
+            // 封面骨架必须先把宽度钉在栅格列宽上。
+            // cover 里的图是 aspectFill：遇到全景图或超长截图，它会按比例撑出
+            // 比列宽更宽的尺寸；只写 .frame(height:) 时 SwiftUI 会沿用子视图的宽度，
+            // 整张卡片被撑宽后溢出到相邻列——网格里表现为卡片两两重叠。
+            // 用 Color.clear 作定宽底座 + overlay，再 clipped，宽度才真正锁在单元格内。
+            Color.clear
                 .frame(height: 118)
+                .overlay { cover }
                 .clipped()
 
             VStack(alignment: .leading, spacing: 6) {
