@@ -138,23 +138,9 @@ struct SpotMapSurface: UIViewRepresentable {
             mv.addAnnotations(want)
         }
 
-        // 指定了居中目标就跟着它走（token 变了才执行，避免每次重绘重置视野）
-        if let f = focus, context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            context.coordinator.didCenter = true
-            let point = ChinaCoord.toMap(f)
-            if focusKeepsZoom {
-                // 只挪中心：MKMapView 会保留当前 region 的 span
-                mv.setCenter(point, animated: true)
-            } else {
-                mv.setRegion(
-                    MKCoordinateRegion(center: point, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
-                    animated: true
-                )
-            }
-        }
-
-        // 首次进入：优先恢复上次离开时的视野（缩放不变），没有记录才以第一个钓点为圆心
+        // 首次进入：先恢复上次离开时的视野（缩放不变），没有记录才以第一个钓点为圆心。
+        // 这一步必须在「居中目标」之前：新地图的默认 region 是世界范围，
+        // 如果先 setCenter，就会把「保持缩放」保持成默认的世界缩放。
         if !context.coordinator.didCenter {
             context.coordinator.didCenter = true
             if let c = initialCenter {
@@ -173,6 +159,22 @@ struct SpotMapSurface: UIViewRepresentable {
                         span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
                     ),
                     animated: false
+                )
+            }
+        }
+
+        // 指定了居中目标就跟着它走（token 变了才执行，避免每次重绘重置视野）
+        if let f = focus, context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            context.coordinator.didCenter = true
+            let point = ChinaCoord.toMap(f)
+            if focusKeepsZoom {
+                // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span
+                mv.setCenter(point, animated: true)
+            } else {
+                mv.setRegion(
+                    MKCoordinateRegion(center: point, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
+                    animated: true
                 )
             }
         }
