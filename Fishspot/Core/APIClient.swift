@@ -126,15 +126,32 @@ final class APIClient {
         return false
     }
 
-    /// 下载素材字节：403/401 视为签名过期，续签后重试一次
-    func mediaData(path: String, attempts: Int = 3) async throws -> Data {
+    /// 下载素材字节：403/401 视为签名过期，续签后重试一次。
+    /// `onProgress` 回调 0…1；服务端没给 Content-Length 时回调 -1（界面用不确定进度）。
+    func mediaData(path: String, attempts: Int = 3,
+                   onProgress: ((Double) -> Void)? = nil) async throws -> Data {
         var lastError: Error = APIError.network("素材加载失败")
         for i in 0..<max(1, attempts) {
             // 每轮重算：续签后签名变了，URL 也要跟着变
             guard let url = mediaURL(path) else { throw APIError.server("素材地址无效") }
             do {
-                let (data, response) = try await mediaSession.data(from: url)
-                guard let http = response as? HTTPURLResponse else { return data }
+                // 不需要进度时走共享的 mediaSession：缩略图会命中 URLCache，
+                // 也避免为几十张网格图各建一条 URLSession。
+                let data: Data
+                let response: URLResponse
+                if let onProgress {
+                    let (tmp, resp) = try await ProgressDownload.run(url: url, onProgress: onProgress)
+                    defer { try? FileManager.default.removeItem(at: tmp) }
+                    data = try Data(contentsOf: tmp)
+                    response = resp
+                } else {
+                    let pair = try await mediaSession.data(from: url)
+                    data = pair.0
+                    response = pair.1
+                }
+                guard let http = response as? HTTPURLResponse else {
+                    return data
+                }
                 if http.statusCode == 200 {
                     return data
                 }
@@ -150,6 +167,8 @@ final class APIClient {
                 } else {
                     lastError = APIError.server("素材加载失败（\(http.statusCode)）")
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch let e as APIError {
                 throw e
             } catch {
@@ -162,15 +181,18 @@ final class APIClient {
         throw lastError
     }
 
-    /// 把素材下载到临时文件：视频动辄几十 MB，整段读进内存会顶到内存上限
-    func mediaDownload(path: String) async throws -> URL {
+    /// 把素材下载到临时文件：视频动辄几十 MB，整段读进内存会顶到内存上限。
+    /// 返回的临时文件由调用方负责删除或搬进缓存目录。
+    func mediaDownload(path: String,
+                       onProgress: ((Double) -> Void)? = nil) async throws -> URL {
         var lastError: Error = APIError.network("素材加载失败")
         for _ in 0..<2 {
             guard let url = mediaURL(path) else { throw APIError.server("素材地址无效") }
             do {
-                let (tmp, response) = try await mediaSession.download(from: url)
+                let (tmp, response) = try await ProgressDownload.run(url: url, onProgress: onProgress)
                 guard let http = response as? HTTPURLResponse else { return tmp }
                 if http.statusCode == 200 { return tmp }
+                try? FileManager.default.removeItem(at: tmp)
                 if http.statusCode == 403 || http.statusCode == 401 {
                     // 签名过期：续签后再来一次
                     lastError = APIError.server("链接已过期，请重试")
@@ -178,6 +200,8 @@ final class APIClient {
                     continue
                 }
                 lastError = APIError.server("素材下载失败（\(http.statusCode)）")
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = APIError.network("网络错误：\(error.localizedDescription)")
                 try? await Task.sleep(nanoseconds: 400_000_000)
@@ -421,5 +445,133 @@ final class APIClient {
         req.httpMethod = "POST"
         req.timeoutInterval = 180
         return try decode(try await send(req, attempts: 2))
+    }
+}
+
+/// 带进度的下载器。
+///
+/// `URLSession.data(for:)` 拿不到中间进度，`URLSession.bytes(for:)` 又是逐字节交给上层，
+/// 大视频走它反而更慢。这里用 `URLSessionDownloadTask` + delegate：字节由系统写临时文件，
+/// 只把 `totalBytesWritten / totalBytesExpectedToWrite` 回报给界面。
+private final class ProgressDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let onProgress: ((Double) -> Void)?
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var session: URLSession?
+    private var cancelled = false
+    private var finished = false
+
+    init(onProgress: ((Double) -> Void)?) {
+        self.onProgress = onProgress
+    }
+
+    static func run(url: URL,
+                    onProgress: ((Double) -> Void)?) async throws -> (URL, URLResponse) {
+        let download = ProgressDownload(onProgress: onProgress)
+        return try await withTaskCancellationHandler {
+            try await download.start(url: url)
+        } onCancel: {
+            download.cancel()
+        }
+    }
+
+    private func start(url: URL) async throws -> (URL, URLResponse) {
+        try await withCheckedThrowingContinuation { cont in
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                cont.resume(throwing: CancellationError())
+                return
+            }
+            continuation = cont
+            lock.unlock()
+
+            let cfg = URLSessionConfiguration.default
+            cfg.waitsForConnectivity = false
+            cfg.timeoutIntervalForRequest = 60
+            cfg.timeoutIntervalForResource = 900
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            queue.name = "fishspot.media-download"
+
+            let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
+            lock.lock()
+            session = s
+            lock.unlock()
+            s.downloadTask(with: url).resume()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let s = session
+        lock.unlock()
+        s?.invalidateAndCancel()
+        resume(.failure(CancellationError()))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else {
+            onProgress?(-1)
+            return
+        }
+        onProgress?(min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        // location 在这个回调返回后就会被系统删掉，必须先搬走
+        let dst = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fs-dl-\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: dst)
+        } catch {
+            resume(.failure(error))
+            return
+        }
+        guard let response = downloadTask.response else {
+            try? FileManager.default.removeItem(at: dst)
+            resume(.failure(APIError.network("下载响应为空")))
+            return
+        }
+        // 取消已经先一步恢复 continuation 时，这个临时文件没人接手，得自己删
+        if !resume(.success((dst, response))) {
+            try? FileManager.default.removeItem(at: dst)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        guard let error else { return }   // 成功路径已经在 didFinish 里恢复
+        if (error as NSError).code == NSURLErrorCancelled {
+            resume(.failure(CancellationError()))
+        } else {
+            resume(.failure(error))
+        }
+    }
+
+    /// 只恢复一次：取消与完成可能同时到达。返回 true 表示这次的结果真正交给了调用方。
+    @discardableResult
+    private func resume(_ result: Result<(URL, URLResponse), Error>) -> Bool {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return false
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        let s = session
+        session = nil
+        lock.unlock()
+
+        s?.finishTasksAndInvalidate()
+        cont?.resume(with: result)
+        return true
     }
 }

@@ -1,5 +1,7 @@
 import AVKit
+import ImageIO
 import SwiftUI
+import UIKit
 
 /// 相册详情（沉浸式）。结构对齐网页 `.overlay`：
 /// 顶栏（名称 / 星标 / 更多）→ 主图（可左右滑、左右箭头、索引）→ 缩略图条 → 信息面板（可滚动）。
@@ -17,8 +19,15 @@ struct SpotDetailView: View {
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
     @State private var showMapAppChoice = false
-    /// 当前这条素材是不是在展示「原图」（本机压缩版 → 服务器原片）
-    @State private var showOriginal = false
+    /// 「原图」的加载状态：先保留压缩版，按微信的做法在图上转圈报百分比，
+    /// 下完再淡入原图；失败时按钮变成「重试」。
+    @State private var originalState: OriginalState = .idle
+    @State private var originalImage: UIImage?
+    @State private var originalLocalPath: String?
+    @State private var originalVideoURL: URL?
+    @State private var originalTask: Task<Void, Never>?
+    /// 每次点「原图」换一个 token：取消后旧任务即使晚到回调也不会改到新状态
+    @State private var originalLoadToken = UUID()
     /// 边缘右滑返回：跟手位移与「是否从边缘起手」的标记
     @State private var edgeDX: CGFloat = 0
     @State private var edgeDragging = false
@@ -90,8 +99,11 @@ struct SpotDetailView: View {
         }
         .onChange(of: index) { _ in
             // 换一张素材就回到压缩版：原图是「这一次看」的选择，不该带到下一条
-            showOriginal = false
+            cancelOriginalLoad()
             prefetchLocalVideos()
+        }
+        .onDisappear {
+            cancelOriginalLoad()
         }
     }
 
@@ -200,7 +212,7 @@ struct SpotDetailView: View {
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(.white.opacity(0.92))
                 Text(waitingCount > 0
-                     ? "这些素材还在上传队列里，传完会自动出现在这里，也可以先到「我的 → 导入队列」看进度"
+                     ? "这些素材还在上传队列里，传完会自动出现在这里，也可以先到「我的 → 同步队列」看进度"
                      : "导入照片/视频时，会按素材自带的定位自动建好钓点并归到这里")
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(0.55))
@@ -258,12 +270,13 @@ struct SpotDetailView: View {
         }
     }
 
-    /// 左下角「原图」：本地只有 720p / 1600px 的压缩版，点它才去服务器取原片。
-    /// 已经在看原图时按约定不再给按钮，只留一个标记。
+    /// 左下角「原图」：本地只有 720p / 1600px 的压缩版，点它才去取原片。
+    /// 加载中按微信的习惯显示百分比，并且可以点一下取消；下完只留一个标记。
     @ViewBuilder
     private var originalControl: some View {
         if let m = current {
-            if showOriginal {
+            switch originalState {
+            case .ready:
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.system(size: 9.5))
@@ -275,14 +288,17 @@ struct SpotDetailView: View {
                 .padding(.vertical, 4)
                 .background(Color.black.opacity(0.42))
                 .clipShape(Capsule())
-            } else if canShowOriginal(m) {
+
+            case .loading(let progress):
                 Button {
-                    showOriginal = true
+                    cancelOriginalLoad()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 10))
-                        Text("原图")
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .scaleEffect(0.5)
+                            .tint(.white)
+                            .frame(width: 11, height: 11)
+                        Text(progress < 0 ? "取消" : "取消 \(Int((progress * 100).rounded()))%")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundColor(.white)
@@ -292,6 +308,44 @@ struct SpotDetailView: View {
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+
+            case .failed:
+                Button {
+                    startOriginalLoad(m)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10))
+                        Text("重试原图")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.42))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+            case .idle:
+                if canShowOriginal(m) {
+                    Button {
+                        startOriginalLoad(m)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 10))
+                            Text("原图")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.42))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -321,32 +375,227 @@ struct SpotDetailView: View {
             Color.black
 
             if media.isVideo {
-                VideoSurface(path: showOriginal ? media.storage_key : media.viewPath,
-                             poster: media.thumbPath,
-                             localURL: videoLocalURL(media),
-                             posterLocal: media.localPoster,
-                             isActive: isCurrent)
-            } else if showOriginal && (media.storage_key?.isEmpty == false || media.localPath?.isEmpty == false) {
-                // 原图：服务器那份 / 队列里那份都是原片，只这一次展示，不落缓存。
-                // 解码上限 2400px：屏幕上本来也看不出更多细节，但内存差了几百 MB
-                RemoteImage(path: media.storage_key, contentMode: .fit,
-                            localPath: media.localPath, maxPixel: 2400)
-            } else if media.viewPath != nil || media.localPoster != nil || media.localPath != nil {
-                // 不要在这一页再声明 matchedGeometryEffect：相册卡片是几何动画的源，
-                // 详情页这份一旦挂上，首图会被源卡片的尺寸/位置粘住（实测首图偏移、
-                // 被裁掉一截），其它页都正常。整页用 transition(.opacity) 淡入即可。
-                RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
+                videoPage(media, isCurrent: isCurrent)
             } else {
-                missing
+                photoPage(media, isCurrent: isCurrent)
+            }
+
+            // 微信式原图加载：压缩版不撤走，只在上面压一层进度，
+            // 下完再淡入原图，避免中间出现一整块黑屏。
+            if isCurrent, case .loading(let progress) = originalState {
+                originalLoadingOverlay(progress, isVideo: media.isVideo)
             }
         }
         .clipped()
     }
 
+    @ViewBuilder
+    private func photoPage(_ media: MediaItem, isCurrent: Bool) -> some View {
+        // TabView 会同时建出相邻页：原图状态只属于当前这一条，
+        // 不加 isCurrent 的话相邻页会错误地显示当前这张原图。
+        if isCurrent, case .ready = originalState {
+            if let img = originalImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .transition(.opacity)
+            } else if let local = originalLocalPath {
+                // 还在队列里的素材：本机那份就是原片，不走网络
+                RemoteImage(path: nil, contentMode: .fit, localPath: local, maxPixel: 2400)
+            } else {
+                compressedPhoto(media)
+            }
+        } else {
+            compressedPhoto(media)
+        }
+    }
+
+    @ViewBuilder
+    private func compressedPhoto(_ media: MediaItem) -> some View {
+        if media.viewPath != nil || media.localPoster != nil || media.localPath != nil {
+            // 不要在这一页再声明 matchedGeometryEffect：相册卡片是几何动画的源，
+            // 详情页这份一旦挂上，首图会被源卡片的尺寸/位置粘住（实测首图偏移、
+            // 被裁掉一截），其它页都正常。整页用 transition(.opacity) 淡入即可。
+            RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
+        } else {
+            missing
+        }
+    }
+
+    @ViewBuilder
+    private func videoPage(_ media: MediaItem, isCurrent: Bool) -> some View {
+        if isCurrent, case .ready = originalState, let url = originalVideoURL {
+            VideoSurface(path: nil,
+                         poster: media.thumbPath,
+                         localURL: url,
+                         posterLocal: media.localPoster,
+                         isActive: isCurrent)
+        } else if isCurrent, case .loading = originalState {
+            // 原片下载期间先停在封面上，不要把压缩版视频继续播下去
+            if media.thumbPath != nil || media.localPoster != nil {
+                RemoteImage(path: media.thumbPath, contentMode: .fit,
+                            localPath: media.localPoster)
+            } else {
+                Color.black
+            }
+        } else {
+            VideoSurface(path: media.viewPath,
+                         poster: media.thumbPath,
+                         localURL: videoLocalURL(media),
+                         posterLocal: media.localPoster,
+                         isActive: isCurrent)
+        }
+    }
+
+    private func originalLoadingOverlay(_ progress: Double, isVideo: Bool) -> some View {
+        ZStack {
+            Color.black.opacity(0.3)
+            VStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.25), lineWidth: 3)
+                    if progress < 0 {
+                        ProgressView().tint(.white)
+                    } else {
+                        Circle()
+                            .trim(from: 0, to: max(0.02, min(1, progress)))
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+                }
+                .frame(width: 52, height: 52)
+
+                Text(isVideo ? "正在加载原片" : "正在加载原图")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.9))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - 原图加载
+
+    /// 本机有原片就直接用；否则按 storage_key 去服务器取。
+    /// 照片与视频走同一套状态机，进度里显示字节百分比。
+    private func startOriginalLoad(_ media: MediaItem) {
+        cancelOriginalLoad()
+
+        // 还在队列里的素材，localPath 就是原片，不需要下载
+        if let local = localFileURL(media) {
+            if media.isVideo {
+                originalVideoURL = local
+            } else {
+                originalLocalPath = local.path
+            }
+            originalState = .ready
+            return
+        }
+
+        guard let key = media.storage_key, !key.isEmpty else {
+            originalState = .failed("没有可加载的原图")
+            return
+        }
+
+        let title = (media.title?.isEmpty == false ? media.title! : (media.isVideo ? "视频" : "照片"))
+        let detail = media.isVideo ? "原片" : "原图"
+        let job = TransferCenter.shared.begin(title: title, detail: detail)
+        let mediaKey = media.key
+        let token = UUID()
+        originalLoadToken = token
+        originalState = .loading(-1)
+
+        originalTask = Task { @MainActor in
+            do {
+                if media.isVideo {
+                    let tmp = try await APIClient.shared.mediaDownload(path: key) { p in
+                        Task { @MainActor in
+                            updateOriginalProgress(p, mediaKey: mediaKey, token: token, job: job)
+                        }
+                    }
+                    try Task.checkCancellation()
+                    guard token == originalLoadToken, current?.key == mediaKey else {
+                        try? FileManager.default.removeItem(at: tmp)
+                        TransferCenter.shared.cancel(job)
+                        return
+                    }
+                    originalVideoURL = tmp
+                    originalState = .ready
+                    TransferCenter.shared.finish(job)
+                } else {
+                    let data = try await APIClient.shared.mediaData(path: key) { p in
+                        Task { @MainActor in
+                            updateOriginalProgress(p, mediaKey: mediaKey, token: token, job: job)
+                        }
+                    }
+                    try Task.checkCancellation()
+                    let img = Self.decodeOriginal(data)
+                    guard token == originalLoadToken, current?.key == mediaKey else {
+                        TransferCenter.shared.cancel(job)
+                        return
+                    }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        originalImage = img
+                        originalState = img == nil ? .failed("原图解析失败") : .ready
+                    }
+                    TransferCenter.shared.finish(job, error: img == nil ? "原图解析失败" : nil)
+                }
+            } catch is CancellationError {
+                TransferCenter.shared.cancel(job)
+            } catch {
+                guard token == originalLoadToken, current?.key == mediaKey else {
+                    TransferCenter.shared.cancel(job)
+                    return
+                }
+                originalState = .failed(error.localizedDescription)
+                TransferCenter.shared.finish(job, error: error.localizedDescription)
+            }
+        }
+    }
+
+    private func updateOriginalProgress(_ progress: Double, mediaKey: String,
+                                        token: UUID, job: UUID) {
+        guard token == originalLoadToken, current?.key == mediaKey,
+              case .loading = originalState else { return }
+        originalState = .loading(progress)
+        TransferCenter.shared.update(job, progress: progress)
+    }
+
+    /// 退出详情 / 切到下一条：取消下载，删掉原片临时文件
+    private func cancelOriginalLoad() {
+        originalLoadToken = UUID()
+        originalTask?.cancel()
+        originalTask = nil
+        if let url = originalVideoURL,
+           url.path.hasPrefix(FileManager.default.temporaryDirectory.path) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        originalVideoURL = nil
+        originalImage = nil
+        originalLocalPath = nil
+        originalState = .idle
+    }
+
+    /// 原图只这一次展示，不落图片缓存；解码上限 2400px，
+    /// 既保留屏幕上看得出的细节，又不至于把一张 50MP 的照片整张摊进内存。
+    private static func decodeOriginal(_ data: Data) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2400,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
+    }
+
     /// 视频播放用的本机文件：压缩版（720p）优先；还没上传完就用队列里的原片
     private func videoLocalURL(_ media: MediaItem) -> URL? {
-        if !showOriginal,
-           let preview = LocalPreview.videoPreviewURL(mediaUuid: media.uuid ?? "") {
+        if let preview = LocalPreview.videoPreviewURL(mediaUuid: media.uuid ?? "") {
             return preview
         }
         return localFileURL(media)
@@ -355,7 +604,8 @@ struct SpotDetailView: View {
     /// 进详情页就把这一处的视频 720p 拉到本地（跳过正在看的那条，它在边下边播）
     private func prefetchLocalVideos() {
         let jobs = medias.filter { $0.isVideo }
-            .map { (uuid: $0.uuid ?? "", path: $0.play_key) }
+            .map { (uuid: $0.uuid ?? "", path: $0.play_key,
+                    title: $0.title?.isEmpty == false ? $0.title! : "视频") }
         guard !jobs.isEmpty else { return }
         let skip = current?.uuid
         Task.detached(priority: .utility) {
@@ -699,6 +949,14 @@ struct SpotDetailView: View {
             app.openedSpot = nil
         }
     }
+}
+
+/// 「原图」的加载状态。`loading` 里的 Double 是 0…1 的进度，-1 表示总大小未知。
+private enum OriginalState: Equatable {
+    case idle
+    case loading(Double)
+    case ready
+    case failed(String)
 }
 
 /// 详情页里所有弹层用一种枚举收口，避免五六个 `@State` 布尔的组合爆炸

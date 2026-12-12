@@ -84,25 +84,17 @@ struct ProfileSheet: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
-            // 导入队列放在第一项：它是唯一一个「有活要干」的入口，
-            // 有未完成任务时右侧带角标，一眼能看到还有几条没传完。
+            // 同步队列放在第一项：它是唯一一个「有活要干」的入口，
+            // 有未完成任务时右侧带角标，一眼能看到还有几条没跑完。
             NavigationLink {
                 ImportQueueView()
             } label: {
-                rowContent(icon: "arrow.up.circle", title: "导入队列", badge: mgr.badgeText)
+                rowContent(icon: "arrow.up.arrow.down.circle", title: "同步队列", badge: mgr.badgeText)
             }
             .buttonStyle(.plain)
             divider
             row(icon: "lock.rotation", title: "修改密码") {
                 showPwd = true
-            }
-            divider
-            row(icon: "doc.text", title: "用户协议") {
-                legalDoc = LegalDoc.load(.terms)
-            }
-            divider
-            row(icon: "hand.raised", title: "隐私政策") {
-                legalDoc = LegalDoc.load(.privacy)
             }
             divider
             row(icon: "rectangle.portrait.and.arrow.right", title: "退出登录", danger: true) {
@@ -129,7 +121,7 @@ struct ProfileSheet: View {
     }
 
     /// 菜单行的外观。抽出来是为了让 NavigationLink 与 Button 共用同一套排版，
-    /// 不然「导入队列」一行会比上下邻居高几像素。
+    /// 不然「同步队列」一行会比上下邻居高几像素。
     private func rowContent(icon: String, title: String, danger: Bool = false,
                             badge: String? = nil, chevron: Bool = true) -> some View {
         HStack(spacing: 12) {
@@ -162,14 +154,26 @@ struct ProfileSheet: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
             Text("小包钓点 \(app.versionText)")
                 .font(.system(size: 11.5))
                 .foregroundColor(Theme.ink2.opacity(0.7))
+
+            // 协议不再占一级菜单，收在版本号下面，保持「关于」区域的常规排法
+            HStack(spacing: 6) {
+                Button("用户协议") { legalDoc = LegalDoc.load(.terms) }
+                Text("·").foregroundColor(Theme.ink2.opacity(0.35))
+                Button("隐私政策") { legalDoc = LegalDoc.load(.privacy) }
+            }
+            .font(.system(size: 11.5))
+            .foregroundColor(Theme.primaryDark)
+            .buttonStyle(.plain)
+
             Text("一个相册即是一个钓点")
                 .font(.system(size: 11))
                 .foregroundColor(Theme.ink2.opacity(0.5))
+                .padding(.top, 2)
         }
-        .padding(.top, 4)
+        .padding(.top, 6)
     }
 }

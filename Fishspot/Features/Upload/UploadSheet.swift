@@ -5,7 +5,7 @@ import SwiftUI
 /// 导入页。
 ///
 /// 这一页只做一件事：把相册里选中的素材读出来、认出坐标、归到钓点。
-/// 真正的字节传输交给 `UploadManager` 在后台跑，进度到「我的 → 导入队列」看。
+/// 真正的字节传输交给 `UploadManager` 在后台跑，进度到「我的 → 同步队列」看。
 /// 之所以这么分：用户勾完照片最关心的是「它认得准不准、归到哪个相册」，
 /// 而不是某一条传了百分之几——把字节百分比摆在最显眼的位置只会制造焦虑。
 @MainActor
@@ -112,7 +112,7 @@ struct UploadSheet: View {
         if mgr.pendingCount > 0 {
             HStack(spacing: 7) {
                 ProgressView().scaleEffect(0.65)
-                Text("\(mgr.pendingCount) 项正在后台上传，进度见「我的 → 导入队列」")
+                Text("\(mgr.pendingCount) 项正在后台上传，进度见「我的 → 同步队列」")
                     .font(.system(size: 11.5))
                     .foregroundColor(Theme.ink2)
                 Spacer(minLength: 0)
@@ -282,7 +282,7 @@ struct UploadSheet: View {
             let target = item.media.spotUuid
             let name = target.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name }
                 ?? (item.media.noGps ? SpotRules.noGpsName : "")
-            update(item.row) { $0.stage = .done(name.isEmpty ? "已加入导入队列" : "已归入「\(name)」") }
+            update(item.row) { $0.stage = .done(name.isEmpty ? "已加入同步队列" : "已归入「\(name)」") }
             finished.append(item.row)
         }
 
@@ -406,7 +406,9 @@ private struct ImportPromptCard: View {
                 }
 
                 HStack(spacing: 10) {
-                    // 放弃/收紧那一侧用深色实心：原来白底描边太轻，容易被当成「次要得可以忽略」
+                    // 左侧是推荐选项（放弃导入 / 只导入带坐标素材）：深色实心、白字，
+                    // 视觉上当作默认动作。右侧那个「依旧导入 / 全部导入」故意做成浅色，
+                    // 不抢注意力，避免用户顺手把无坐标素材也倒进来。
                     Button(action: onSecondary) {
                         Text(prompt.secondary)
                             .font(.system(size: 13.5, weight: .semibold))
@@ -421,11 +423,15 @@ private struct ImportPromptCard: View {
                     Button(action: onPrimary) {
                         Text(prompt.primary)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(Theme.ink2)
                             .frame(maxWidth: .infinity)
                             .frame(height: 42)
-                            .background(Theme.primary)
+                            .background(Theme.chipBg)
                             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
                 }

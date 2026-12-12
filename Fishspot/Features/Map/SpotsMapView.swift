@@ -44,6 +44,11 @@ struct SpotsMapView: View {
                 focus: focusCoordinate,
                 focusToken: focusToken,
                 focusSpan: focusSpan,
+                initialCenter: MapCameraStore.lastCenter,
+                initialSpan: MapCameraStore.lastSpan ?? 12000,
+                onRegionChange: { center, span in
+                    MapCameraStore.save(center: center, span: span)
+                },
                 adjustPin: adjust?.pin,
                 adjustCenter: adjust?.center,
                 adjustRadius: Double(adjust?.mergeMeters ?? 500),
@@ -195,9 +200,9 @@ struct SpotsMapView: View {
               let spot = app.spots.first(where: { $0.key == key }) else { return }
         selected = spot
         if let c = spot.coordinate {
-            // 从详情页「地图」跳过来是为了看这一处钓点，12km 的视野太大、
-            // 落点周围一片都是同色底图；压到 2.5km 能看清塘口/岸线的轮廓。
-            focusSpan = 2500
+            // 沿用上次离开地图时的缩放，只把中心挪到这个钓点。
+            // 之前这里固定 2.5km，等于每次从详情页回来都强行改掉用户调好的缩放。
+            focusSpan = MapCameraStore.focusSpan
             focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
             focusToken += 1
         }

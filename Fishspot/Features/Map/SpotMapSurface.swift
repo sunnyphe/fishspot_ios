@@ -67,6 +67,11 @@ struct SpotMapSurface: UIViewRepresentable {
     let focusToken: Int
     /// 居中时铺开的范围（米）：看钓点用 12km，定位到自己用 4km
     var focusSpan: CLLocationDistance = 12000
+    /// 上次离开地图时的中心与缩放：重建地图后先恢复到这里，再叠加本次的居中请求
+    var initialCenter: CLLocationCoordinate2D? = nil
+    var initialSpan: CLLocationDistance = 12000
+    /// 用户拖动/缩放后回写，供下次重建地图时恢复
+    var onRegionChange: ((CLLocationCoordinate2D, CLLocationDistance) -> Void)? = nil
     /// 调整素材坐标时，同一张地图上叠加的大头针；nil 表示不在调整态
     var adjustPin: CLLocationCoordinate2D? = nil
     /// 钓点中心，用来画阈值圈
@@ -140,16 +145,27 @@ struct SpotMapSurface: UIViewRepresentable {
             )
         }
 
-        // 首次进入：以第一个有坐标的钓点为圆心
-        if !context.coordinator.didCenter, let first = want.first {
+        // 首次进入：优先恢复上次离开时的视野（缩放不变），没有记录才以第一个钓点为圆心
+        if !context.coordinator.didCenter {
             context.coordinator.didCenter = true
-            mv.setRegion(
-                MKCoordinateRegion(
-                    center: first.coordinate,
-                    span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
-                ),
-                animated: false
-            )
+            if let c = initialCenter {
+                mv.setRegion(
+                    MKCoordinateRegion(
+                        center: c,
+                        latitudinalMeters: initialSpan,
+                        longitudinalMeters: initialSpan
+                    ),
+                    animated: false
+                )
+            } else if let first = want.first {
+                mv.setRegion(
+                    MKCoordinateRegion(
+                        center: first.coordinate,
+                        span: MKCoordinateSpan(latitudeDelta: 0.35, longitudeDelta: 0.35)
+                    ),
+                    animated: false
+                )
+            }
         }
 
         // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
@@ -255,6 +271,17 @@ struct SpotMapSurface: UIViewRepresentable {
 
         init(_ parent: SpotMapSurface) {
             self.parent = parent
+        }
+
+        /// 用户拖动、缩放（以及程序设置视野）后记下当前中心与米制跨度，
+        /// 下次重建地图时按这个恢复。用纬度跨度换算：1° ≈ 111km，够这个用途了。
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            // 首次布局时 MKMapView 会先报一个默认视野；等 didCenter 之后再回写，
+            // 否则可能把用户上次的缩放覆盖成默认值
+            guard didCenter else { return }
+            let region = mapView.region
+            let span = max(region.span.latitudeDelta, region.span.longitudeDelta) * 111_000
+            parent.onRegionChange?(region.center, span)
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {

@@ -122,8 +122,10 @@ enum LocalPreview {
     private static let lock = NSLock()
     private static var inFlight: Set<String> = []
 
-    /// 下载某条视频的 720p 版本到本地；已有或正在下就返回 nil（拿到 1 的调用方负责后续）
-    static func ensureVideoPreview(mediaUuid: String, remotePath: String?) async -> URL? {
+    /// 下载某条视频的 720p 版本到本地；已有或正在下就返回 nil（拿到 1 的调用方负责后续）。
+    /// `title` 只用于「同步队列」里那条下载记录的名字。
+    static func ensureVideoPreview(mediaUuid: String, remotePath: String?,
+                                   title: String = "视频") async -> URL? {
         guard !mediaUuid.isEmpty else { return nil }
         if let hit = videoPreviewURL(mediaUuid: mediaUuid) { return hit }
         guard let remotePath, !remotePath.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
@@ -141,22 +143,31 @@ enum LocalPreview {
             lock.unlock()
         }
 
+        let job = await TransferCenter.shared.begin(title: title, detail: "视频 720p")
         do {
-            let tmp = try await APIClient.shared.mediaDownload(path: remotePath)
-            return installVideoPreview(mediaUuid: mediaUuid, tempURL: tmp)
+            let tmp = try await APIClient.shared.mediaDownload(path: remotePath) { p in
+                Task { @MainActor in TransferCenter.shared.update(job, progress: p) }
+            }
+            let installed = installVideoPreview(mediaUuid: mediaUuid, tempURL: tmp)
+            await TransferCenter.shared.finish(job, error: installed == nil ? "保存到本机失败" : nil)
+            return installed
         } catch {
+            await TransferCenter.shared.finish(job, error: "下载失败")
             return nil
         }
     }
 
     /// 进详情页时把这一处的视频先拉到本地，用户滑到哪条都能立刻播。
     /// 串行 + 低优先级：不跟正在播放的那条抢带宽。
-    static func prefetchVideos(_ jobs: [(uuid: String, path: String?)], skipping: String? = nil) async {
+    static func prefetchVideos(_ jobs: [(uuid: String, path: String?, title: String)],
+                               skipping: String? = nil) async {
         for job in jobs {
             if Task.isCancelled { return }
             guard job.uuid != skipping, !job.uuid.isEmpty else { continue }
             if videoPreviewURL(mediaUuid: job.uuid) != nil { continue }
-            _ = await ensureVideoPreview(mediaUuid: job.uuid, remotePath: job.path)
+            _ = await ensureVideoPreview(mediaUuid: job.uuid,
+                                         remotePath: job.path,
+                                         title: job.title)
         }
     }
 
