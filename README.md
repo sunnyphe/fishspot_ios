@@ -3,7 +3,7 @@
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
 数据直接走线上接口 `https://fishspot.pheapp.com`。
 
-- 版本：**v1.10.18**（`MARKETING_VERSION = 1.10.18`）
+- 版本：**v1.10.19**（`MARKETING_VERSION = 1.10.19`）
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -177,6 +177,8 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `GET /api/me` | 启动时恢复登录态 |
 | `GET /api/spots`、`GET /api/spots/{id}` | 相册与详情 |
 | `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、鱼种、备注、删除相册 |
+| `POST /api/spots/{id}/share` | 生成 24 小时有效的公开分享链接（`/s/{token}`） |
+| `GET /s/{token}` | 公开分享页：微信链接卡片 meta、素材滑动/播放、地图应用选择定位/导航、微信内下载引导 |
 | `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材改名、星标、鱼种、备注、微调坐标、删除 |
 | `GET /api/geo/reverse` | 逆地理 → 钓点地名（区+街道）与完整地址 |
 | `GET /api/sync/rules` | 建点规则（归并半径、兜底名模板、名称长度） |
@@ -188,13 +190,14 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `GET /api/upload/resumable/{id}` | 查会话进度（uploading / processing / completed） |
 | `PUT /api/upload/resumable/{id}/chunk/{i}` | PUT 单个 4MB 分片（幂等，可重发） |
 | `POST /api/upload/resumable/{id}/complete` | 合并分片、抽 EXIF/GPS、入库 |
-| `GET /uploads/{key}?t=<mediaToken>` | 图片/视频（必须带签名） |
+| `GET /uploads/{key}?t=<mediaToken>` | 图片/视频（必须带签名；公开分享页用 `s=<shareToken>`，仅限该分享钓点未删除素材） |
 | `POST /api/debug/logs` | 开发阶段调试日志上传（写入 `ios/debug-logs/`，正式版移除） |
 
 ## 版本记录
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.10.19 | 2026-12-14 | 「分享」改为分享 24 小时有效的公开链接：点击后先确认公开分享（相册及照片/视频在 24 小时内对获得链接者可见），同意后调用 `/api/spots/{id}/share` 生成 `/s/{token}` 网页并交由系统分享面板；分享页对齐 iOS 相册详情（左右滑动/视频播放、钓点与素材信息、定位/导航点按自选高德/百度/腾讯/苹果地图），顶部引导下载 App 且微信内点击时引导从右上角菜单在浏览器打开；微信聊天卡片标题「来自××的钓点分享」、描述「点击查看」、图片为小包钓点 logo |
 | v1.10.18 | 2026-12-14 | 相册详情右上角三点菜单新增「分享」，通过系统分享面板将钓点文案与封面图分享到微信、钉钉、QQ 等；未登录页 BrandLogo 圆角按登录后左上角 logo 比例换算，修复横图圆角过大；「本地缓存」移除统计摘要、说明文案与页面内所有「共*项」；「我的」新增「成为会员」，对比非会员 100 个钓点 / 500 个素材限制与会员不限量，提供 4.99 元/月、49.99 元/年订阅（StoreKit 2） |
 | v1.10.17 | 2026-12-14 | 「我的」新增「调试日志上传」开关（开发临时功能，正式版移除）：运行日志分批实时上传到服务端 `ios/debug-logs/`，本机断网续传，该目录 gitignore 不推 GitHub；修复相册视频再次进入仍需等待：进详情立即预取并包含当前视频（优先缓存 720p），播放过的兼容版直接落盘；修复「本地缓存-兼容预览」未统计加载过的照片：远程兼容图落盘 `p-<文件名>.jpg` 并计入统计，删除素材/清理缓存同步清理 |
 | v1.10.16 | 2026-12-14 | 登录页与注册页：Logo 增加圆角；注册页去掉说明文案；手机号自动填充带 `+86/86` 时自动归一化为 11 位纯手机号；「我的」新增「登录方式」-「面容登录」开关，开启后登录页可用面容 ID 登录；相册列表新增微信式选中高亮（点按高亮后进入详情，返回后短暂保留再淡出） |
