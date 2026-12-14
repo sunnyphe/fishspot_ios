@@ -25,6 +25,8 @@ struct LoginView: View {
     @State private var cd = 0
     @State private var cdTask: Task<Void, Never>?
     @State private var legalDoc: LegalDoc?
+    @State private var bioBusy = false
+    @State private var bioAutoDone = false
 
     private let lead = "导入照片、视频，小包钓点将自动读取照片或视频定位信息，形成你的专属钓点集。一个相册即是一个钓点。"
 
@@ -49,13 +51,14 @@ struct LoginView: View {
                         Text(mode == .register ? "注册新账号" : "找回密码")
                             .font(.system(size: 19, weight: .semibold))
                             .foregroundColor(Theme.ink)
-                        Text(mode == .register
-                             ? "手机号 + 短信验证码注册，昵称由系统自动分配，注册后可在「用户」里修改"
-                             : "验证手机号后设置新密码，验证码 5 分钟内有效")
-                            .font(.system(size: 12.5))
-                            .foregroundColor(Theme.ink2)
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(3)
+                        // 注册页只保留标题，不再展示说明文案
+                        if mode == .reset {
+                            Text("验证手机号后设置新密码，验证码 5 分钟内有效")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(Theme.ink2)
+                                .multilineTextAlignment(.center)
+                                .lineSpacing(3)
+                        }
                     }
                     .padding(.top, 20)
                     .padding(.horizontal, 6)
@@ -68,8 +71,8 @@ struct LoginView: View {
                             .textContentType(.telephoneNumber)
                             .fsField()
                             .onChange(of: phone) { v in
-                                let digits = String(v.filter { $0.isNumber }.prefix(11))
-                                if digits != v { phone = digits }
+                                let normalized = normalizePhone(v)
+                                if normalized != v { phone = normalized }
                             }
                     }
 
@@ -107,6 +110,10 @@ struct LoginView: View {
                     }
 
                     mainButton
+
+                    if isLoginTab && app.faceIDEnabled && app.canUseFaceIDLogin {
+                        faceIDButton
+                    }
                 }
                 .padding(.top, 20)
 
@@ -122,6 +129,14 @@ struct LoginView: View {
         .scrollDismissesKeyboard(.interactively)
         .sheet(item: $legalDoc) { doc in
             LegalView(doc: doc)
+        }
+        .task {
+            // 开启面容登录后，进到登录页自动弹一次系统验证
+            guard !bioAutoDone else { return }
+            bioAutoDone = true
+            if app.faceIDEnabled && app.canUseFaceIDLogin && !app.isBooting {
+                await faceIDLogin()
+            }
         }
         .onDisappear { cdTask?.cancel() }
     }
@@ -211,8 +226,31 @@ struct LoginView: View {
         .disabled(busy)
     }
 
-    private var footLinks: some View {
-        HStack(spacing: 10) {
+    private var faceIDButton: some View {
+        Button {
+            Task { await faceIDLogin() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "faceid")
+                    .font(.system(size: 15))
+                Text(bioBusy ? "验证中…" : "面容登录")
+                    .font(.system(size: 14.5, weight: .medium))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .foregroundColor(Theme.primaryDark)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Theme.line, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(bioBusy || busy)
+    }
+
+    private var footLinks: some View {        HStack(spacing: 10) {
             if isLoginTab {
                 link("忘记密码？") { switchMode(.reset) }
                 Text("·").foregroundColor(Theme.ink2.opacity(0.5))
@@ -303,6 +341,18 @@ struct LoginView: View {
 
     // MARK: - 交互
 
+    /// 手机号输入归一化：iOS 键盘自动填充会带国际区号（`+86 138…` / `86138…` / `0086…`），
+    /// 这里把区号剥掉再截成 11 位纯手机号，避免输入框里出现 `86138…`。
+    private func normalizePhone(_ raw: String) -> String {
+        var digits = raw.filter { $0.isNumber }
+        if digits.hasPrefix("0086"), digits.count > 11 {
+            digits.removeFirst(4)
+        } else if digits.hasPrefix("86"), digits.count > 11 {
+            digits.removeFirst(2)
+        }
+        return String(digits.prefix(11))
+    }
+
     private func switchMode(_ m: Mode) {
         guard mode != m, !busy else { return }
         mode = m
@@ -331,6 +381,24 @@ struct LoginView: View {
                 if Task.isCancelled { return }
                 cd -= 1
             }
+        }
+    }
+
+    private func faceIDLogin() async {
+        guard !bioBusy, !busy else { return }
+        bioBusy = true
+        error = ""
+        notice = ""
+        defer { bioBusy = false }
+        do {
+            try await app.loginWithFaceID()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch let e as BiometricError {
+            // 用户主动取消不弹红字，避免自动弹起时显得像出错
+            if case .cancelled = e { return }
+            self.error = e.localizedDescription
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

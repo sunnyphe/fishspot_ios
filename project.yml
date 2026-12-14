@@ -7,7 +7,7 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.15"
+    MARKETING_VERSION: "1.10.16"
     CURRENT_PROJECT_VERSION: "94"
     SWIFT_VERSION: "5.0"
 targets:
@@ -44,6 +44,7 @@ targets:
         UIUserInterfaceStyle: Light
         NSPhotoLibraryUsageDescription: 选择照片或视频导入你的钓点相册，并读取拍摄位置用于生成钓点。
         NSLocationWhenInUseUsageDescription: 在地图上标出你的位置，方便查看附近钓点。
+        NSFaceIDUsageDescription: 使用面容 ID 快速登录你的账号。
         LSApplicationQueriesSchemes:
           - iosamap
           - baidumap

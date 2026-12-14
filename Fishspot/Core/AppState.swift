@@ -72,6 +72,9 @@ final class AppState: ObservableObject {
     @Published var showProfile = false
     @Published var showUpload = false
     @Published var justLoggedIn = false
+    /// 是否已开启「面容登录」。开启时把当前 token 另存一份到 Keychain，
+    /// 退出登录后仍可用面容 ID 重新进入同一个账号。
+    @Published var faceIDEnabled: Bool = UserDefaults.standard.bool(forKey: "fs_faceIDEnabled")
 
     private(set) var token: String?
 
@@ -225,6 +228,8 @@ final class AppState: ObservableObject {
             account = me
             APIClient.shared.mediaToken = me.mediaToken
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
+            // 续期后的 token 同步给面容登录的存档
+            if faceIDEnabled { Keychain.save(saved, for: "fs_bio_token") }
             if !mustChangePwd {
                 await loadSpots()
                 // 上次没传完的任务，登录态恢复后立刻续传
@@ -232,9 +237,64 @@ final class AppState: ObservableObject {
             }
         } catch {
             Keychain.delete("fs_token")
+            Keychain.delete("fs_bio_token")
             APIClient.shared.token = nil
             token = nil
             account = nil
+        }
+    }
+
+    // MARK: - 面容登录
+
+    /// 登录页是否提供「面容登录」入口
+    var canUseFaceIDLogin: Bool {
+        faceIDEnabled && (Keychain.read("fs_bio_token")?.isEmpty == false)
+    }
+
+    /// 从「我的 → 登录方式」开启：先过一遍系统面容验证，再把当前登录态存进 Keychain
+    func enableFaceID() async throws {
+        guard let current = token, !current.isEmpty else {
+            throw BiometricError.unavailable("请先登录后再开启面容登录")
+        }
+        try await BiometricAuth.authenticate(reason: "开启小包钓点面容登录")
+        Keychain.save(current, for: "fs_bio_token")
+        UserDefaults.standard.set(true, forKey: "fs_faceIDEnabled")
+        faceIDEnabled = true
+    }
+
+    func disableFaceID() {
+        Keychain.delete("fs_bio_token")
+        UserDefaults.standard.set(false, forKey: "fs_faceIDEnabled")
+        faceIDEnabled = false
+    }
+
+    /// 登录页用面容 ID 恢复上次的账号会话
+    func loginWithFaceID() async throws {
+        guard faceIDEnabled, let saved = Keychain.read("fs_bio_token"), !saved.isEmpty else {
+            throw BiometricError.unavailable("请先登录并在「我的 → 登录方式」中开启面容登录")
+        }
+        try await BiometricAuth.authenticate(reason: "登录小包钓点")
+        APIClient.shared.token = saved
+        do {
+            let me: Account = try await APIClient.shared.get("/api/me")
+            token = saved
+            account = me
+            APIClient.shared.mediaToken = me.mediaToken
+            Keychain.save(saved, for: "fs_token")
+            mustChangePwd = (me.mustChangePwd ?? 0) == 1
+            justLoggedIn = true
+            if !mustChangePwd {
+                await loadSpots()
+                UploadManager.shared.activate(accountId: me.id)
+            }
+        } catch let e as APIError {
+            APIClient.shared.token = nil
+            // 只有服务端明确判定 token 失效时才让面容登录失效；断网时保留，下次还能试
+            if case .unauthorized = e { Keychain.delete("fs_bio_token") }
+            throw e
+        } catch {
+            APIClient.shared.token = nil
+            throw error
         }
     }
 
@@ -248,6 +308,7 @@ final class AppState: ObservableObject {
         token = resp.token
         account = resp.account
         Keychain.save(resp.token, for: "fs_token")
+        if faceIDEnabled { Keychain.save(resp.token, for: "fs_bio_token") }
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
         if !mustChangePwd {

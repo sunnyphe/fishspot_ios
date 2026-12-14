@@ -4,6 +4,11 @@ struct AlbumView: View {
     let namespace: Namespace.ID
     @EnvironmentObject var app: AppState
 
+    /// 仿微信聊天列表：点按后先高亮，进入详情期间保持，退回列表后短暂停留再淡出
+    @State private var selectedKey: String?
+    @State private var openTask: Task<Void, Never>?
+    @State private var clearTask: Task<Void, Never>?
+
     private let cols = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
@@ -33,6 +38,23 @@ struct AlbumView: View {
                 rowList
             }
         }
+        .onChange(of: app.openedSpot?.key) { key in
+            guard key == nil, let selected = selectedKey else { return }
+            clearTask?.cancel()
+            clearTask = Task { @MainActor in
+                // 退回列表后保留一小会儿，让用户看到自己刚才是从哪个相册出来的
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                guard !Task.isCancelled, selectedKey == selected else { return }
+                withAnimation(.easeOut(duration: 0.28)) {
+                    selectedKey = nil
+                }
+            }
+        }
+        .onDisappear {
+            openTask?.cancel()
+            clearTask?.cancel()
+            selectedKey = nil
+        }
     }
 
     private var gridScroll: some View {
@@ -48,7 +70,8 @@ struct AlbumView: View {
                 } else {
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(app.filteredSpots, id: \.key) { spot in
-                            SpotCard(spot: spot, layout: .grid, namespace: namespace)
+                            SpotCard(spot: spot, layout: .grid, namespace: namespace,
+                                     selected: selectedKey == spot.key)
                                 .onTapGesture { open(spot) }
                                 // 封面上的星标按钮撤掉后，网格形态用长按加星；
                                 // 列表形态仍走系统右滑，两种手势各归各的习惯。
@@ -86,7 +109,8 @@ struct AlbumView: View {
                     .listRowSeparator(.hidden)
             } else {
                 ForEach(app.filteredSpots, id: \.key) { spot in
-                    SpotCard(spot: spot, layout: app.albumLayout, namespace: namespace)
+                    SpotCard(spot: spot, layout: app.albumLayout, namespace: namespace,
+                             selected: selectedKey == spot.key)
                         .contentShape(Rectangle())
                         .onTapGesture { open(spot) }
                         .listRowBackground(Color.clear)
@@ -263,8 +287,18 @@ struct AlbumView: View {
     }
 
     private func open(_ spot: Spot) {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            app.openedSpot = spot
+        clearTask?.cancel()
+        openTask?.cancel()
+        // 先让卡片进入高亮态，下一帧再进入详情，形成「按下 → 打开」的反馈
+        withAnimation(.easeIn(duration: 0.08)) {
+            selectedKey = spot.key
+        }
+        openTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 110_000_000)
+            guard !Task.isCancelled, app.openedSpot == nil else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                app.openedSpot = spot
+            }
         }
     }
 }
@@ -273,14 +307,30 @@ struct SpotCard: View {
     let spot: Spot
     let layout: AlbumLayout
     let namespace: Namespace.ID
+    let selected: Bool
     @EnvironmentObject var app: AppState
 
-    var body: some View {
+    private var cornerRadius: CGFloat {
         switch layout {
-        case .grid: gridBody
-        case .list: listBody
-        case .text: textBody
+        case .grid, .list: return 14
+        case .text: return 12
         }
+    }
+
+    var body: some View {
+        Group {
+            switch layout {
+            case .grid: gridBody
+            case .list: listBody
+            case .text: textBody
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.black.opacity(selected ? 0.09 : 0))
+                .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.20), value: selected)
     }
 
     private var gridBody: some View {

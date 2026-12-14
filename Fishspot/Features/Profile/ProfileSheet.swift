@@ -100,6 +100,13 @@ struct ProfileSheet: View {
             }
             .buttonStyle(.plain)
             divider
+            NavigationLink {
+                LoginMethodsView()
+            } label: {
+                rowContent(icon: "faceid", title: "登录方式")
+            }
+            .buttonStyle(.plain)
+            divider
             row(icon: "lock.rotation", title: "修改密码") {
                 showPwd = true
             }

@@ -58,6 +58,9 @@ struct BrandLogo: View {
             .interpolation(.high)
             .scaledToFit()
             .frame(width: width)
+            // 启动图的图标本来就是圆角（BootSplash 也裁过），登录页这里的原图是方角，
+            // 补上同比例的圆角，和 App 图标观感一致
+            .clipShape(RoundedRectangle(cornerRadius: width * 0.22, style: .continuous))
     }
 }
 
