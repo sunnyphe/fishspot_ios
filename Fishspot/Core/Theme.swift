@@ -52,15 +52,20 @@ extension View {
 
 struct BrandLogo: View {
     var width: CGFloat = 170
+
+    /// 品牌横图原始比例 1200×333；登录后左上角用的是 height 30 + 圆角 8，
+    /// 这里按实际绘制高度等比换算，保持同一套圆角观感（旧版按宽度算 0.22 倍，
+    /// 在横图上会变成巨大的胶囊圆角）。
+    private var height: CGFloat { width * 333 / 1200 }
+    private var cornerRadius: CGFloat { height * 8 / 30 }
+
     var body: some View {
         Image("BrandLogo")
             .resizable()
             .interpolation(.high)
             .scaledToFit()
             .frame(width: width)
-            // 启动图的图标本来就是圆角（BootSplash 也裁过），登录页这里的原图是方角，
-            // 补上同比例的圆角，和 App 图标观感一致
-            .clipShape(RoundedRectangle(cornerRadius: width * 0.22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

@@ -19,6 +19,9 @@ struct SpotDetailView: View {
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
     @State private var showMapAppChoice = false
+    /// 分享面板：把钓点文案与封面图交给系统分享（微信 / 钉钉 / QQ 等）
+    @State private var sharePayload: SharePayload?
+    @State private var sharePreparing = false
     /// 「原图」的加载状态：先保留压缩版，按微信的做法在图上转圈报百分比，
     /// 下完再淡入原图；失败时按钮变成「重试」。
     @State private var originalState: OriginalState = .idle
@@ -56,6 +59,9 @@ struct SpotDetailView: View {
         }
         .sheet(item: $route) { r in
             sheet(for: r)
+        }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
         }
         .confirmationDialog("删除后不可恢复，确定删除「\(spot.name)」整个相册？",
                             isPresented: $confirmDeleteSpot,
@@ -190,8 +196,12 @@ struct SpotDetailView: View {
             .buttonStyle(.plain)
 
             Menu {
-                // 其余入口（改名、鱼种、备注、看地图、调坐标）都在下方信息区与地图页，
-                // 这里只留删除，避免同一个动作在菜单里出现第二遍
+                Button {
+                    Task { await prepareShare() }
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                Divider()
                 Button(role: .destructive) {
                     confirmDeleteSpot = true
                 } label: {
@@ -1094,6 +1104,65 @@ struct SpotDetailView: View {
         close()
     }
 
+    // MARK: - 分享钓点
+
+    @MainActor
+    private func prepareShare() async {
+        guard !sharePreparing else { return }
+        sharePreparing = true
+        defer { sharePreparing = false }
+
+        var items: [Any] = [shareText()]
+        if let cover = await shareCoverImage() {
+            items.insert(cover, at: 0)
+        }
+        sharePayload = SharePayload(items: items)
+    }
+
+    private func shareText() -> String {
+        var lines = ["【小包钓点】\(spot.name)"]
+        if let place = spot.place?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+            lines.append("位置：\(place)")
+        }
+        let species = spot.speciesList
+        if !species.isEmpty {
+            lines.append("鱼种：\(species.joined(separator: "、"))")
+        }
+        if let note = spot.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            lines.append("备注：\(note)")
+        }
+        if spot.count > 0 {
+            lines.append("素材：\(spot.count) 条")
+        }
+        if let c = spot.coordinate {
+            lines.append(String(format: "坐标：%.5f, %.5f", c.0, c.1))
+        }
+        lines.append("来自小包钓点 · 钓点相册")
+        return lines.joined(separator: "\n")
+    }
+
+    /// 分享封面优先用本机已落盘的图（本地导入 / 缓存），否则取封面兼容图。
+    /// 取不到图片时仍会分享文字，不阻塞分享面板。
+    private func shareCoverImage() async -> UIImage? {
+        guard let media = medias.first else { return nil }
+        if let localPoster = media.localPoster, !localPoster.isEmpty,
+           let img = UIImage(contentsOfFile: localPoster) {
+            return img
+        }
+        if !media.isVideo, let localPath = media.localPath, !localPath.isEmpty,
+           let img = UIImage(contentsOfFile: localPath) {
+            return img
+        }
+        let path = media.isVideo ? media.thumbPath : (media.viewPath ?? media.thumbPath)
+        guard let path, !path.isEmpty else { return nil }
+        do {
+            let data = try await APIClient.shared.mediaData(path: path)
+            return UIImage(data: data)
+        } catch {
+            return nil
+        }
+    }
+
     private func close() {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) {
             app.openedSpot = nil
@@ -1107,6 +1176,12 @@ private enum OriginalState: Equatable {
     case loading(Double)
     case ready
     case failed(String)
+}
+
+/// 分享面板载荷：`[Any]` 不满足 Identifiable，这里包一层让 `.sheet(item:)` 每次都能重新弹出
+private struct SharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
 }
 
 /// 详情页里所有弹层用一种枚举收口，避免五六个 `@State` 布尔的组合爆炸

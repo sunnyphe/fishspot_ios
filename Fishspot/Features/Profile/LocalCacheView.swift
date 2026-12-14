@@ -18,10 +18,6 @@ struct LocalCacheView: View {
         originals.bytes + previews.bytes + uploads.pendingBytes
     }
 
-    private var totalCount: Int {
-        originals.count + previews.count + uploads.pendingCount
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
@@ -31,7 +27,6 @@ struct LocalCacheView: View {
                     icon: "photo.on.rectangle.angled",
                     title: "原图 / 原片",
                     usage: originals,
-                    detail: "本地导入的原始素材，以及你点过「原图」后留在本机的副本。详情页预览会优先使用它们，不再走网络。",
                     actionTitle: originals.isEmpty ? nil : "清理",
                     destructive: false
                 ) {
@@ -42,7 +37,6 @@ struct LocalCacheView: View {
                     icon: "rectangle.compress.vertical",
                     title: "兼容预览",
                     usage: previews,
-                    detail: "相册封面、加载过的照片兼容版（浏览图/缩略图）以及 720p 视频。清理后不影响原图，需要时会按需重新下载。",
                     actionTitle: previews.isEmpty ? nil : "清理",
                     destructive: false
                 ) {
@@ -50,13 +44,6 @@ struct LocalCacheView: View {
                 }
 
                 pendingCard
-
-                Text("卸载 App 或在系统设置里清除数据会一并删除这些文件；原图清理后，下次进详情会先显示兼容版，需要时再重新加载。")
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.ink2.opacity(0.65))
-                    .lineSpacing(3)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -100,9 +87,6 @@ struct LocalCacheView: View {
             Text(sizeText(totalBytes))
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundColor(Theme.ink)
-            Text("共 \(totalCount) 项 · 原图 \(originals.count) · 兼容预览 \(previews.count) · 待上传 \(uploads.pendingCount)")
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -112,7 +96,7 @@ struct LocalCacheView: View {
     // MARK: - 分类卡片
 
     private func usageCard(icon: String, title: String, usage: MediaCacheUsage,
-                           detail: String, actionTitle: String?,
+                           actionTitle: String?,
                            destructive: Bool, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -137,11 +121,6 @@ struct LocalCacheView: View {
                     .font(.system(size: 11.5))
                     .foregroundColor(Theme.ink2)
             }
-
-            Text(detail)
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2.opacity(0.85))
-                .lineSpacing(2.5)
 
             if let actionTitle {
                 Button(action: action) {
@@ -180,11 +159,6 @@ struct LocalCacheView: View {
             Text("\(uploads.pendingCount) 项还在同步队列里")
                 .font(.system(size: 11.5))
                 .foregroundColor(Theme.ink2)
-
-            Text("导入后尚未传完的原始素材。上传成功后会归档到「原图 / 原片」，不会从本机直接丢掉。")
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2.opacity(0.85))
-                .lineSpacing(2.5)
         }
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,7 +176,6 @@ struct LocalCacheView: View {
         var parts: [String] = []
         if u.photos > 0 { parts.append("\(u.photos) 张照片") }
         if u.videos > 0 { parts.append("\(u.videos) 个视频") }
-        parts.append("共 \(u.count) 项")
         return parts.joined(separator: " · ")
     }
 

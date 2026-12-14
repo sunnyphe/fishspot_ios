@@ -86,6 +86,13 @@ struct ProfileSheet: View {
 
     private var menu: some View {
         VStack(spacing: 0) {
+            NavigationLink {
+                MembershipView()
+            } label: {
+                rowContent(icon: "crown.fill", title: "成为会员")
+            }
+            .buttonStyle(.plain)
+            divider
             // 同步队列放在第一项：它是唯一一个「有活要干」的入口，
             // 有未完成任务时右侧带角标，一眼能看到还有几条没跑完。
             NavigationLink {
