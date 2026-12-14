@@ -20,6 +20,14 @@ struct LoginResponse: Codable {
     let autoName: Bool?
 }
 
+/// 公开分享链接：24 小时内有效，服务端生成 /s/{token} 分享页。
+struct SpotShareLink: Decodable {
+    let url: String
+    let token: String?
+    let expiresAt: Int?
+    let expiresIn: Int?
+}
+
 struct SmsSendResponse: Codable {
     let ok: Bool?
     let ttl: Int?

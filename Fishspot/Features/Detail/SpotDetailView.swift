@@ -19,9 +19,10 @@ struct SpotDetailView: View {
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
     @State private var showMapAppChoice = false
-    /// 分享面板：把钓点文案与封面图交给系统分享（微信 / 钉钉 / QQ 等）
+    /// 分享面板：分享 24 小时公开链接（微信 / 钉钉 / QQ 等打开后展示分享页）
     @State private var sharePayload: SharePayload?
     @State private var sharePreparing = false
+    @State private var showShareConsent = false
     /// 「原图」的加载状态：先保留压缩版，按微信的做法在图上转圈报百分比，
     /// 下完再淡入原图；失败时按钮变成「重试」。
     @State private var originalState: OriginalState = .idle
@@ -62,6 +63,14 @@ struct SpotDetailView: View {
         }
         .sheet(item: $sharePayload) { payload in
             ActivityShareSheet(items: payload.items)
+        }
+        .confirmationDialog("生成分享链接？", isPresented: $showShareConsent, titleVisibility: .visible) {
+            Button("同意并分享") {
+                Task { await prepareShare() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("分享后将生成公开链接，该钓点相册及其中的照片/视频在 24 小时内对任何获得链接的人可见。")
         }
         .confirmationDialog("删除后不可恢复，确定删除「\(spot.name)」整个相册？",
                             isPresented: $confirmDeleteSpot,
@@ -197,7 +206,8 @@ struct SpotDetailView: View {
 
             Menu {
                 Button {
-                    Task { await prepareShare() }
+                    guard !sharePreparing else { return }
+                    showShareConsent = true
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                 }
@@ -1106,60 +1116,26 @@ struct SpotDetailView: View {
 
     // MARK: - 分享钓点
 
+    /// 用户已确认公开分享后，向服务端申请 24 小时有效的公开链接，再交给系统分享面板。
     @MainActor
     private func prepareShare() async {
         guard !sharePreparing else { return }
+        guard spot.id > 0 else {
+            app.showToast("该相册尚未同步到云端，请稍后再分享")
+            return
+        }
         sharePreparing = true
         defer { sharePreparing = false }
 
-        var items: [Any] = [shareText()]
-        if let cover = await shareCoverImage() {
-            items.insert(cover, at: 0)
-        }
-        sharePayload = SharePayload(items: items)
-    }
-
-    private func shareText() -> String {
-        var lines = ["【小包钓点】\(spot.name)"]
-        if let place = spot.place?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
-            lines.append("位置：\(place)")
-        }
-        let species = spot.speciesList
-        if !species.isEmpty {
-            lines.append("鱼种：\(species.joined(separator: "、"))")
-        }
-        if let note = spot.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-            lines.append("备注：\(note)")
-        }
-        if spot.count > 0 {
-            lines.append("素材：\(spot.count) 条")
-        }
-        if let c = spot.coordinate {
-            lines.append(String(format: "坐标：%.5f, %.5f", c.0, c.1))
-        }
-        lines.append("来自小包钓点 · 钓点相册")
-        return lines.joined(separator: "\n")
-    }
-
-    /// 分享封面优先用本机已落盘的图（本地导入 / 缓存），否则取封面兼容图。
-    /// 取不到图片时仍会分享文字，不阻塞分享面板。
-    private func shareCoverImage() async -> UIImage? {
-        guard let media = medias.first else { return nil }
-        if let localPoster = media.localPoster, !localPoster.isEmpty,
-           let img = UIImage(contentsOfFile: localPoster) {
-            return img
-        }
-        if !media.isVideo, let localPath = media.localPath, !localPath.isEmpty,
-           let img = UIImage(contentsOfFile: localPath) {
-            return img
-        }
-        let path = media.isVideo ? media.thumbPath : (media.viewPath ?? media.thumbPath)
-        guard let path, !path.isEmpty else { return nil }
         do {
-            let data = try await APIClient.shared.mediaData(path: path)
-            return UIImage(data: data)
+            let link = try await APIClient.shared.createSpotShare(spotId: spot.id)
+            guard let url = URL(string: link.url), !link.url.isEmpty else {
+                app.showToast("分享链接生成失败，请稍后重试")
+                return
+            }
+            sharePayload = SharePayload(items: [url])
         } catch {
-            return nil
+            app.showToast(error.localizedDescription)
         }
     }
 
@@ -1178,7 +1154,7 @@ private enum OriginalState: Equatable {
     case failed(String)
 }
 
-/// 分享面板载荷：`[Any]` 不满足 Identifiable，这里包一层让 `.sheet(item:)` 每次都能重新弹出
+/// 分享面板载荷（公开链接 URL）：`[Any]` 不满足 Identifiable，这里包一层让 `.sheet(item:)` 每次都能重新弹出
 private struct SharePayload: Identifiable {
     let id = UUID()
     let items: [Any]

@@ -354,6 +354,11 @@ final class APIClient {
         return try decode(try await send(req))
     }
 
+    /// 生成钓点相册的公开分享链接（24 小时有效）。
+    func createSpotShare(spotId: Int) async throws -> SpotShareLink {
+        try await postNoBody("/api/spots/\(spotId)/share")
+    }
+
     func patch<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {
         var req = URLRequest(url: url(path))
         req.httpMethod = "PATCH"
