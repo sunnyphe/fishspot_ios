@@ -9,6 +9,8 @@ struct ProfileSheet: View {
     @State private var legalDoc: LegalDoc?
     @State private var confirmLogout = false
     @State private var showPwd = false
+    // 开发阶段临时功能：正式版移除（连同 DebugLog.swift 与菜单里的开关）
+    @AppStorage(DebugLog.enabledKey) private var debugLogUpload = false
 
     var body: some View {
         NavigationStack {
@@ -111,6 +113,8 @@ struct ProfileSheet: View {
                 showPwd = true
             }
             divider
+            debugLogRow
+            divider
             row(icon: "rectangle.portrait.and.arrow.right", title: "退出登录", danger: true) {
                 confirmLogout = true
             }
@@ -118,6 +122,33 @@ struct ProfileSheet: View {
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: Theme.ink.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+
+    // 开发阶段临时功能：正式版本需要整体移除
+    private var debugLogRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 15))
+                .foregroundColor(Theme.primary)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("调试日志上传")
+                    .font(.system(size: 14.5))
+                    .foregroundColor(Theme.ink)
+                Text("开发调试用，正式版移除")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(Theme.ink2.opacity(0.7))
+            }
+            Spacer()
+            Toggle("", isOn: $debugLogUpload)
+                .labelsHidden()
+                .tint(Theme.primary)
+                .onChange(of: debugLogUpload) { on in
+                    DebugLog.shared.setEnabled(on)
+                }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 56)
     }
 
     private var divider: some View {

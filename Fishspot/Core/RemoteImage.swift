@@ -10,6 +10,7 @@ final class ImageCache {
 
     func image(for key: String) -> UIImage? { cache.object(forKey: key as NSString) }
     func store(_ image: UIImage, for key: String) { cache.setObject(image, forKey: key as NSString) }
+    func removeAll() { cache.removeAllObjects() }
 }
 
 /// 带内存缓存的远程图片。
@@ -93,18 +94,30 @@ struct RemoteImage: View {
             errorText = nil
             return
         }
+        // 兼容预览落盘缓存：加载过一次后，重进相册/详情直接读本地，
+        // 也统一计入「我的 → 本地缓存 → 兼容预览」。
+        if let file = LocalPreview.existingPhotoPreview(path: path),
+           let img = decode(fileURL: file) {
+            ImageCache.shared.store(img, for: cacheKey)
+            image = img
+            errorText = nil
+            return
+        }
         image = nil
         errorText = nil
         do {
             let data = try await APIClient.shared.mediaData(path: path)
             if let img = decode(data: data) {
+                LocalPreview.savePhotoPreview(path: path, data: data)
                 ImageCache.shared.store(img, for: cacheKey)
                 image = img
                 errorText = nil
             } else {
+                DebugLog.warn("图片解析失败 path=\(path)")
                 errorText = "图片解析失败，点此重试"
             }
         } catch {
+            DebugLog.warn("图片加载失败 path=\(path) err=\(error.localizedDescription)")
             errorText = "\(error.localizedDescription)\n点此重试"
         }
     }

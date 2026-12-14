@@ -220,7 +220,10 @@ final class AppState: ObservableObject {
 
     func boot() async {
         defer { isBooting = false }
-        guard let saved = Keychain.read("fs_token") else { return }
+        guard let saved = Keychain.read("fs_token") else {
+            DebugLog.info("启动：未登录")
+            return
+        }
         APIClient.shared.token = saved
         token = saved
         do {
@@ -228,14 +231,17 @@ final class AppState: ObservableObject {
             account = me
             APIClient.shared.mediaToken = me.mediaToken
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
+            DebugLog.info("启动：登录态恢复成功 user=\(me.id) mustChangePwd=\(mustChangePwd)")
             // 续期后的 token 同步给面容登录的存档
             if faceIDEnabled { Keychain.save(saved, for: "fs_bio_token") }
             if !mustChangePwd {
                 await loadSpots()
+                DebugLog.info("启动：钓点加载完成 count=\(spots.count)")
                 // 上次没传完的任务，登录态恢复后立刻续传
                 UploadManager.shared.activate(accountId: me.id)
             }
         } catch {
+            DebugLog.warn("启动：登录态恢复失败 \(error.localizedDescription)")
             Keychain.delete("fs_token")
             Keychain.delete("fs_bio_token")
             APIClient.shared.token = nil
@@ -303,6 +309,7 @@ final class AppState: ObservableObject {
     /// 四种入口（密码登录 / 验证码登录 / 注册 / 找回密码）拿到的都是同一份
     /// {token, account}，登录态收口在这里，避免每个入口各写一遍。
     private func applyAuth(_ resp: LoginResponse) async {
+        DebugLog.info("登录成功 user=\(resp.account.id) mustChangePwd=\((resp.account.mustChangePwd ?? 0) == 1)")
         APIClient.shared.token = resp.token
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
@@ -377,6 +384,7 @@ final class AppState: ObservableObject {
     }
 
     func logout() {
+        DebugLog.info("退出登录 user=\(account?.id ?? 0)")
         UploadManager.shared.suspend()
         SyncService.shared.suspend()
         Keychain.delete("fs_token")
@@ -491,6 +499,7 @@ final class AppState: ObservableObject {
         for m in spot.items {
             OriginalStore.remove(for: m)
             if let u = m.uuid, !u.isEmpty { LocalPreview.removePoster(mediaUuid: u) }
+            LocalPreview.removePhotoPreviews(for: m)
         }
         _ = SyncService.shared.localDeleteSpot(uuid: uuid)
         if openedSpot?.uuid == uuid { openedSpot = nil }
@@ -502,6 +511,8 @@ final class AppState: ObservableObject {
     func deleteMedia(_ media: MediaItem, spotID: Int) async {
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return }
         OriginalStore.remove(for: media)
+        LocalPreview.removePoster(mediaUuid: uuid)
+        LocalPreview.removePhotoPreviews(for: media)
         _ = SyncService.shared.localDeleteMedia(uuid: uuid)
         applySyncResult()
         showToast("已删除")
@@ -570,6 +581,7 @@ final class AppState: ObservableObject {
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return false }
         OriginalStore.remove(for: media)
         LocalPreview.removePoster(mediaUuid: uuid)
+        LocalPreview.removePhotoPreviews(for: media)
         _ = SyncService.shared.localDeleteMedia(uuid: uuid)
         applySyncResult()
         let gone = !spots.contains { $0.uuid == spot.uuid }

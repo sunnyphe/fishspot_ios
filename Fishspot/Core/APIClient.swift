@@ -178,6 +178,7 @@ final class APIClient {
                 }
             }
         }
+        DebugLog.warn("素材获取失败 path=\(path) err=\(lastError.localizedDescription)")
         throw lastError
     }
 
@@ -207,6 +208,7 @@ final class APIClient {
                 try? await Task.sleep(nanoseconds: 400_000_000)
             }
         }
+        DebugLog.warn("素材下载失败 path=\(path) err=\(lastError.localizedDescription)")
         throw lastError
     }
 
@@ -224,7 +226,12 @@ final class APIClient {
             req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         }
 
-        let canRetry = retryable ?? ((req.httpMethod ?? "GET") == "GET")
+        let method = req.httpMethod ?? "GET"
+        let logPath = req.url?.path ?? ""
+        let logEnabled = !logPath.hasPrefix("/api/debug/logs")
+        let startedAt = Date()
+
+        let canRetry = retryable ?? (method == "GET")
         let total = max(1, canRetry ? attempts : 1)
         var lastError: Error = APIError.network("网络异常，请稍后再试")
 
@@ -241,23 +248,42 @@ final class APIClient {
                     // 5xx 归到 network：调用方按「可重试」处理；server 只留给 4xx 的确定性错误
                     lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
                     if i < total - 1 { continue }
+                    if logEnabled {
+                        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                        DebugLog.warn("HTTP \(method) \(logPath) -> \(http.statusCode) \(ms)ms \(lastError.localizedDescription)")
+                    }
                     throw lastError
                 }
                 if http.statusCode >= 400 {
-                    throw classify(data, code: http.statusCode, authed: authed)
+                    let err = classify(data, code: http.statusCode, authed: authed)
+                    if logEnabled {
+                        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                        DebugLog.warn("HTTP \(method) \(logPath) -> \(http.statusCode) \(ms)ms \(err.localizedDescription)")
+                    }
+                    throw err
+                }
+                if logEnabled {
+                    let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                    let code = (http as? HTTPURLResponse)?.statusCode ?? 0
+                    DebugLog.info("HTTP \(method) \(logPath) -> \(code) \(ms)ms")
                 }
                 return data
             } catch let e as URLError {
                 if e.code == .cancelled { throw CancellationError() }
                 lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
-                if i == total - 1 { throw lastError }
+                if i == total - 1 {
+                    if logEnabled { DebugLog.warn("HTTP \(method) \(logPath) 失败：\(lastError.localizedDescription)") }
+                    throw lastError
+                }
             } catch let e as APIError {
                 // 4xx 是确定性结果，重试没意义；5xx 在上面已经自己 continue 过了
                 throw e
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw APIError.network(error.localizedDescription)
+                let err = APIError.network(error.localizedDescription)
+                if logEnabled { DebugLog.warn("HTTP \(method) \(logPath) 失败：\(err.localizedDescription)") }
+                throw err
             }
         }
         throw lastError
@@ -341,6 +367,19 @@ final class APIClient {
         var req = URLRequest(url: url(path))
         req.httpMethod = "DELETE"
         return try decode(try await send(req))
+    }
+
+    // MARK: - 开发调试日志（正式版移除）
+
+    /// 把一小批 App 运行日志上传到服务端（保存到 iOS 项目目录 `debug-logs/`）。
+    /// 只给 `DebugLog` 调用；请求本身不会再次被记录，避免递归。
+    func uploadDebugLogs(_ payload: [String: Any]) async throws {
+        var req = URLRequest(url: url("/api/debug/logs"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.timeoutInterval = 15
+        _ = try await send(req, attempts: 1, retryable: false)
     }
 
     // MARK: - 人机验证

@@ -42,7 +42,7 @@ struct LocalCacheView: View {
                     icon: "rectangle.compress.vertical",
                     title: "兼容预览",
                     usage: previews,
-                    detail: "相册封面与默认预览用的小图、以及 720p 视频。清理后不影响原图，需要时会按需重新下载。",
+                    detail: "相册封面、加载过的照片兼容版（浏览图/缩略图）以及 720p 视频。清理后不影响原图，需要时会按需重新下载。",
                     actionTitle: previews.isEmpty ? nil : "清理",
                     destructive: false
                 ) {
@@ -82,6 +82,7 @@ struct LocalCacheView: View {
                             titleVisibility: .visible) {
             Button("清理兼容预览", role: .destructive) {
                 LocalPreview.clearAll()
+                ImageCache.shared.removeAll()
                 reload()
                 app.showToast("已清理兼容预览")
             }

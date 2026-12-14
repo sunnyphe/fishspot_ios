@@ -4,8 +4,9 @@ import UIKit
 
 /// 本机展示版缓存：**只存压缩后的兼容版**，负责「打开就能看」。
 ///
-/// - 照片：`<uuid>.jpg`，长边 1600px。相册封面、缩略图条、详情页默认展示都用这一张，
-///   所以「导入完立刻能看到」，之后也不必再下载 1920 的浏览版。
+/// - 照片：本地导入的素材会生成 `<uuid>.jpg`（长边 1600px）；从服务器加载的兼容图
+///   按素材路径落成 `p-<文件名>.jpg`（浏览版/缩略图原样保存）。
+///   相册封面、缩略图条、详情页默认展示都能直接读盘，并且统一计入「本地缓存 → 兼容预览」。
 /// - 视频：`v-<uuid>.mp4`，服务端转码好的 720p H.264（`play_key`）下载到本地。
 ///   详情页默认播的是这个文件，不走网络、不用等缓冲。
 /// - 原图 / 原片：**不在这里**。用户点「原图」后才由 `OriginalStore` 落盘；
@@ -34,6 +35,67 @@ enum LocalPreview {
 
     private static func videoURL(mediaUuid: String) -> URL {
         cacheDir.appendingPathComponent("v-\(mediaUuid).mp4")
+    }
+
+    // MARK: - 远程照片的兼容版（浏览图 / 缩略图）
+
+    /// 用素材路径（`/uploads/xxx_v.jpg` 或裸文件名）推导稳定的缓存文件名。
+    /// 服务端派生文件按内容哈希命名，同一个 URL 永远对应同一张图。
+    static func photoCacheKey(path: String) -> String? {
+        var s = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if let cut = s.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            s = String(s[..<cut])
+        }
+        if s.contains("://"), let u = URL(string: s) {
+            s = u.lastPathComponent
+        } else {
+            s = (s as NSString).lastPathComponent
+        }
+        let base = (s as NSString).deletingPathExtension
+        let safe = base
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        return safe.isEmpty ? nil : safe
+    }
+
+    private static func photoPreviewURL(key: String) -> URL {
+        cacheDir.appendingPathComponent("p-\(key).jpg")
+    }
+
+    /// 已经在磁盘上的远程兼容图（同步查询，界面渲染时用）
+    static func existingPhotoPreview(path: String) -> URL? {
+        guard let key = photoCacheKey(path: path) else { return nil }
+        let url = photoPreviewURL(key: key)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// 把下载到的兼容图原样落盘（不重新编码），下次进相册/详情直接读本地
+    @discardableResult
+    static func savePhotoPreview(path: String, data: Data) -> URL? {
+        guard let key = photoCacheKey(path: path), data.count > 64 else { return nil }
+        let dst = photoPreviewURL(key: key)
+        if FileManager.default.fileExists(atPath: dst.path) { return dst }
+        do {
+            try data.write(to: dst, options: .atomic)
+            return dst
+        } catch {
+            return nil
+        }
+    }
+
+    static func removePhotoPreview(path: String?) {
+        guard let path, let key = photoCacheKey(path: path) else { return }
+        try? FileManager.default.removeItem(at: photoPreviewURL(key: key))
+    }
+
+    /// 素材被删除 / 相册被删除时，把它对应的几张兼容图一起清掉
+    static func removePhotoPreviews(for media: MediaItem) {
+        removePhotoPreview(path: media.storage_key)
+        removePhotoPreview(path: media.thumb_key)
+        removePhotoPreview(path: media.view_key)
+        removePhotoPreview(path: media.poster_key)
     }
 
     // MARK: - 封面 / 照片压缩版
@@ -150,20 +212,26 @@ enum LocalPreview {
             }
             let installed = installVideoPreview(mediaUuid: mediaUuid, tempURL: tmp)
             await TransferCenter.shared.finish(job, error: installed == nil ? "保存到本机失败" : nil)
+            if installed != nil {
+                DebugLog.info("视频兼容版已缓存 uuid=\(mediaUuid) path=\(remotePath)")
+            } else {
+                DebugLog.warn("视频兼容版保存失败 uuid=\(mediaUuid) path=\(remotePath)")
+            }
             return installed
         } catch {
+            DebugLog.warn("视频兼容版下载失败 uuid=\(mediaUuid) path=\(remotePath) err=\(error.localizedDescription)")
             await TransferCenter.shared.finish(job, error: "下载失败")
             return nil
         }
     }
 
     /// 进详情页时把这一处的视频先拉到本地，用户滑到哪条都能立刻播。
-    /// 串行 + 低优先级：不跟正在播放的那条抢带宽。
-    static func prefetchVideos(_ jobs: [(uuid: String, path: String?, title: String)],
-                               skipping: String? = nil) async {
+    /// 包括正在播放的那条：边播边下，播完/退出后兼容版就留在本机，
+    /// 下次再进这个相册就不必重新等待网络缓冲。
+    static func prefetchVideos(_ jobs: [(uuid: String, path: String?, title: String)]) async {
         for job in jobs {
             if Task.isCancelled { return }
-            guard job.uuid != skipping, !job.uuid.isEmpty else { continue }
+            guard !job.uuid.isEmpty else { continue }
             if videoPreviewURL(mediaUuid: job.uuid) != nil { continue }
             _ = await ensureVideoPreview(mediaUuid: job.uuid,
                                          remotePath: job.path,

@@ -9,7 +9,10 @@ struct FishspotApp: App {
             RootView()
                 .environmentObject(app)
                 .preferredColorScheme(.light)
-                .task { await app.boot() }
+                .task {
+                    DebugLog.shared.bootstrap()
+                    await app.boot()
+                }
         }
     }
 }
@@ -60,8 +63,11 @@ struct RootView: View {
             // 回前台立刻重新排队，所以「划掉 App 再进来」也能接着传。
             switch phase {
             case .active:
+                DebugLog.info("App 回到前台")
                 UploadManager.shared.resumeFromBackground()
             case .background:
+                DebugLog.info("App 进入后台")
+                DebugLog.shared.flushNow()
                 UploadManager.shared.pauseForBackground()
             default:
                 break

@@ -95,6 +95,10 @@ struct SpotDetailView: View {
             // 不要等网络续签完成才开始读盘。
             restoreOriginalIfAvailable(current)
 
+            // 先把视频兼容版拉到本地（不等网络刷新/续签）：正在播的那条也一起缓存，
+            // 下次再进相册就能直接读本地文件。
+            prefetchLocalVideos()
+
             // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
             // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
             await APIClient.shared.ensureFreshMediaToken()
@@ -595,6 +599,7 @@ struct SpotDetailView: View {
                     TransferCenter.shared.cancel(job)
                     return
                 }
+                DebugLog.warn("原图/原片加载失败 key=\(media.key) err=\(error.localizedDescription)")
                 originalState = .failed(error.localizedDescription)
                 TransferCenter.shared.finish(job, error: error.localizedDescription)
             }
@@ -741,15 +746,20 @@ struct SpotDetailView: View {
         return localFileURL(media)
     }
 
-    /// 进详情页就把这一处的视频 720p 拉到本地（跳过正在看的那条，它在边下边播）
+    /// 进详情页就把这一处的视频 720p 拉到本地（正在看的那条排最前：
+    /// 边播边下，下完就留在本机，下次进入不用再等缓冲）
     private func prefetchLocalVideos() {
-        let jobs = medias.filter { $0.isVideo }
-            .map { (uuid: $0.uuid ?? "", path: $0.play_key,
+        var jobs = medias.filter { $0.isVideo }
+            .map { (uuid: $0.uuid ?? "", path: $0.viewPath,
                     title: $0.title?.isEmpty == false ? $0.title! : "视频") }
         guard !jobs.isEmpty else { return }
-        let skip = current?.uuid
+        if let cur = current?.uuid,
+           let i = jobs.firstIndex(where: { $0.uuid == cur }), i > 0 {
+            let job = jobs.remove(at: i)
+            jobs.insert(job, at: 0)
+        }
         Task.detached(priority: .utility) {
-            await LocalPreview.prefetchVideos(jobs, skipping: skip)
+            await LocalPreview.prefetchVideos(jobs)
         }
     }
 

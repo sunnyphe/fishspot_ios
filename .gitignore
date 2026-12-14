@@ -9,3 +9,4 @@ xcuserdata/
 dist/*.ipa
 *.log
 Fishspot.xcodeproj/
+debug-logs/
