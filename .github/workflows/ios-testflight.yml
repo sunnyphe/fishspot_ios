@@ -15,7 +15,7 @@ concurrency:
 jobs:
   testflight:
     name: Archive & upload to TestFlight
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       APP_NAME: Fishspot
       XCODEGEN_VERSION: 2.43.0
@@ -50,6 +50,14 @@ jobs:
           V=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"(.*)".*/\1/')
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "版本号: $V (build ${{ github.run_number }})"
+
+      - name: Select Xcode 26
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          fi
+          xcodebuild -version
 
       - name: Install XcodeGen
         if: steps.cfg.outputs.enabled == 'true'
