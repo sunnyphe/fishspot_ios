@@ -1,0 +1,304 @@
+name: Build Ad Hoc (OTA)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adhoc-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  adhoc:
+    name: Archive & export Ad Hoc
+    runs-on: macos-15
+    env:
+      APP_NAME: Fishspot
+      XCODEGEN_VERSION: 2.43.0
+      # 已登记 UDID 的设备列表，多个用逗号或空格分隔；设备由 workflow 内的脚本通过
+      # App Store Connect API 自动登记到开发者后台。
+      ADHOC_DEVICE_UDIDS: "00008110-000E653C3629801E"
+    steps:
+      - name: Check App Store Connect secrets
+        id: cfg
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$ASC_PRIVATE_KEY" ] || missing="$missing ASC_PRIVATE_KEY"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then
+            echo "::warning::缺少 GitHub Secrets:$missing，跳过 Ad Hoc 构建。"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.enabled == 'true'
+
+      - name: Read version
+        id: ver
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          V=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"(.*)".*/\1/')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本号: $V (build ${{ github.run_number }})"
+
+      - name: Select Xcode 26
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          sudo cp /tmp/xcodegen/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        if: steps.cfg.outputs.enabled == 'true'
+        run: xcodegen generate --spec project.yml
+
+      - name: Write App Store Connect API key
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          grep -q "BEGIN PRIVATE KEY" "$KEY_PATH" || { echo "ASC_PRIVATE_KEY 不是有效的 .p8 私钥（缺少 BEGIN PRIVATE KEY）"; exit 1; }
+          grep -q "END PRIVATE KEY" "$KEY_PATH" || { echo "ASC_PRIVATE_KEY 不是有效的 .p8 私钥（缺少 END PRIVATE KEY）"; exit 1; }
+          echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Register Ad Hoc device UDIDs
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          node <<'JS'
+          const fs = require('fs');
+          const crypto = require('crypto');
+
+          const keyId = (process.env.ASC_KEY_ID || '').trim();
+          const issuerId = (process.env.ASC_ISSUER_ID || '').trim();
+          const key = fs.readFileSync(process.env.KEY_PATH, 'utf8');
+          const udids = (process.env.ADHOC_DEVICE_UDIDS || '')
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          function b64url(input) {
+            return Buffer.from(input).toString('base64url');
+          }
+
+          function makeToken() {
+            const now = Math.floor(Date.now() / 1000);
+            const header = b64url(JSON.stringify({ alg: 'ES256', kid: keyId, typ: 'JWT' }));
+            const payload = b64url(JSON.stringify({
+              iss: issuerId,
+              iat: now,
+              exp: now + 600,
+              aud: 'appstoreconnect-v1',
+            }));
+            const data = `${header}.${payload}`;
+            const sig = crypto.sign('sha256', Buffer.from(data), {
+              key,
+              dsaEncoding: 'ieee-p1363',
+            });
+            return `${data}.${b64url(sig)}`;
+          }
+
+          async function api(method, path, body) {
+            const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+              method,
+              headers: {
+                Authorization: `Bearer ${makeToken()}`,
+                'Content-Type': 'application/json',
+              },
+              body: body ? JSON.stringify(body) : undefined,
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch (_) {}
+            return { status: res.status, json, text };
+          }
+
+          (async () => {
+            if (!udids.length) {
+              console.log('未配置 ADHOC_DEVICE_UDIDS，跳过设备登记');
+              return;
+            }
+            for (const udid of udids) {
+              const q = encodeURIComponent(udid);
+              let r = await api('GET', `/v1/devices?filter[udid]=${q}&limit=200`);
+              if (r.status >= 400) {
+                console.error('查询设备失败', r.status, r.text);
+                process.exit(1);
+              }
+              const found = (r.json?.data || []).find((d) => d.attributes?.udid === udid);
+              if (found) {
+                console.log(`设备已登记：${udid} (id=${found.id})`);
+                continue;
+              }
+              const name = `Fishspot AdHoc iPhone ${udid.slice(-4)}`;
+              r = await api('POST', '/v1/devices', {
+                data: {
+                  type: 'devices',
+                  attributes: { name, udid, platform: 'IOS' },
+                },
+              });
+              if (r.status >= 400 && r.status !== 409) {
+                console.error('登记设备失败', r.status, r.text);
+                process.exit(1);
+              }
+              console.log(`已登记设备：${udid} (${name})`);
+            }
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          JS
+
+      - name: Archive (automatic signing)
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Fishspot.xcodeproj \
+            -scheme Fishspot \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Fishspot.xcarchive \
+            MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            ENABLE_BITCODE=NO \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            archive
+
+      - name: Export Ad Hoc IPA
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          rm -rf build/export
+          python3 - <<'PY'
+          import os, plistlib
+          opts = {
+              "method": "ad-hoc",
+              "destination": "export",
+              "teamID": os.environ["APPLE_TEAM_ID"],
+              "signingStyle": "automatic",
+              "compileBitcode": False,
+              "stripSwiftSymbols": True,
+              "thinning": "<none>",
+              "manageAppVersionAndBuildNumber": False,
+          }
+          with open("build/ExportOptions.plist", "wb") as f:
+              plistlib.dump(opts, f)
+          print("ExportOptions:", opts)
+          PY
+          xcodebuild \
+            -exportArchive \
+            -archivePath build/Fishspot.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Package & verify Ad Hoc IPA
+        id: pack
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          IPA_SRC=$(ls build/export/*.ipa | head -1)
+          NAME="Fishspot-iOS-v${V}-adhoc.ipa"
+          mkdir -p dist
+          cp "$IPA_SRC" "dist/$NAME"
+          test -f "dist/$NAME"
+
+          rm -rf /tmp/adhoc-unzip && mkdir -p /tmp/adhoc-unzip
+          unzip -q "dist/$NAME" -d /tmp/adhoc-unzip
+          APP_APP="/tmp/adhoc-unzip/Payload/Fishspot.app"
+          codesign -dv --verbose=4 "$APP_APP" 2>&1 | grep -E "Authority=|TeamIdentifier=" || true
+
+          # 确认 embedded.mobileprovision 中包含已登记的设备 UDID
+          test -f "$APP_APP/embedded.mobileprovision"
+          security cms -D -i "$APP_APP/embedded.mobileprovision" > /tmp/adhoc-profile.plist
+          for UDID in $(echo "$ADHOC_DEVICE_UDIDS" | tr ',' ' '); do
+            grep -q "$UDID" /tmp/adhoc-profile.plist || { echo "描述文件未包含设备 UDID: $UDID"; exit 1; }
+            echo "描述文件包含设备 UDID: $UDID"
+          done
+
+          SIZE=$(stat -f%z "dist/$NAME")
+          SHA=$(shasum -a 256 "dist/$NAME" | awk '{print $1}')
+          python3 - "$V" "${{ github.run_number }}" "$NAME" "$SIZE" "$SHA" <<'PY'
+          import json, sys
+          version, build, name, size, sha = sys.argv[1:6]
+          meta = {
+              "version": version,
+              "build": build,
+              "file": name,
+              "size": int(size),
+              "sha256": sha,
+              "bundle_id": "com.pheapp.fishspot",
+              "title": "小包钓点",
+              "team_id": "77NFN264CG",
+              "run_id": int(__import__('os').environ.get('GITHUB_RUN_ID', '0')),
+          }
+          with open("dist/install.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, ensure_ascii=False, indent=2)
+          print(json.dumps(meta, ensure_ascii=False, indent=2))
+          PY
+          echo "ipa=dist/$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Ad Hoc artifact
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fishspot-AdHoc-v${{ steps.ver.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          echo "Ad Hoc IPA: ${{ steps.pack.outputs.ipa }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "构建完成后沙箱会自动取回并更新固定安装页。" >> "$GITHUB_STEP_SUMMARY"
