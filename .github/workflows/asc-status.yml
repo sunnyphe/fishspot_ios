@@ -1,0 +1,83 @@
+name: ASC Status Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Query App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python3 -m pip install --quiet pyjwt cryptography requests
+          python3 - <<'PY'
+          import os, json, time, requests, jwt
+
+          key = os.environ["ASC_PRIVATE_KEY"].replace("\\n", "\n")
+          token = jwt.encode(
+              {"iss": os.environ["ASC_ISSUER_ID"], "iat": int(time.time()),
+               "exp": int(time.time()) + 1200, "aud": "appstoreconnect-v1"},
+              key, algorithm="ES256", headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"})
+          S = requests.Session()
+          S.headers.update({"Authorization": f"Bearer {token}"})
+          B = "https://api.appstoreconnect.apple.com/v1"
+
+          def get(path, **params):
+              r = S.get(B + path, params=params, timeout=30)
+              try:
+                  data = r.json()
+              except Exception:
+                  data = {"raw": r.text[:2000]}
+              return {"status": r.status_code, "data": data}
+
+          apps = get("/apps", **{"filter[bundleId]": "com.pheapp.fishspot",
+                                  "fields[apps]": "name,bundleId,sku,primaryLocale"})
+          print("APPS:", json.dumps(apps, ensure_ascii=False, indent=2))
+          try:
+              app_id = apps["data"]["data"][0]["id"]
+          except Exception:
+              raise SystemExit(0)
+
+          builds = get(f"/apps/{app_id}/builds", limit=10, include="preReleaseVersion",
+                       **{"fields[builds]": "version,uploadedDate,expirationDate,expired,processingState,minOsVersion,usesNonExemptEncryption",
+                          "fields[preReleaseVersions]": "version,platform"})
+          print("BUILDS:", json.dumps(builds, ensure_ascii=False, indent=2))
+
+          try:
+              bid = builds["data"]["data"][0]["id"]
+              detail = get(f"/builds/{bid}", include="buildBetaDetail,preReleaseVersion,betaBuildLocalizations")
+              print("LATEST_BUILD_DETAIL:", json.dumps(detail, ensure_ascii=False, indent=2))
+          except Exception as e:
+              print("LATEST_BUILD_DETAIL_ERR:", e)
+
+          groups = get(f"/apps/{app_id}/betaGroups", limit=50, include="betaTesters",
+                       **{"fields[betaGroups]": "name,isInternalGroup,createdDate,publicLinkEnabled,publicLinkLimit,hasAccessToAllBuilds",
+                          "fields[betaTesters]": "email,firstName,lastName,inviteType,state"})
+          print("BETA_GROUPS:", json.dumps(groups, ensure_ascii=False, indent=2))
+
+          testers = get("/betaTesters", limit=100,
+                        **{"fields[betaTesters]": "email,firstName,lastName,inviteType,state"})
+          print("ALL_TESTERS:", json.dumps(testers, ensure_ascii=False, indent=2))
+
+          users = get("/users", limit=100,
+                      **{"fields[users]": "username,firstName,lastName,roles,allAppsVisible"})
+          print("USERS:", json.dumps(users, ensure_ascii=False, indent=2))
+
+          locs = get(f"/apps/{app_id}/betaAppLocalizations", limit=20)
+          print("BETA_APP_LOCALIZATIONS:", json.dumps(locs, ensure_ascii=False, indent=2))
+
+          review = get("/betaAppReviewDetails", **{"filter[app]": app_id, "limit": 10})
+          print("BETA_REVIEW_DETAILS:", json.dumps(review, ensure_ascii=False, indent=2))
+
+          # 最新构建关联的 betaBuildLocalization / 构建详情
+          if "bid" in dir():
+              pass
+          PY
