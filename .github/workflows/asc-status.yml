@@ -33,51 +33,52 @@ jobs:
           def get(path, **params):
               r = S.get(B + path, params=params, timeout=30)
               try:
-                  data = r.json()
+                  return r.status_code, r.json()
               except Exception:
-                  data = {"raw": r.text[:2000]}
-              return {"status": r.status_code, "data": data}
+                  return r.status_code, {"raw": r.text[:1000]}
 
-          apps = get("/apps", **{"filter[bundleId]": "com.pheapp.fishspot",
-                                  "fields[apps]": "name,bundleId,sku,primaryLocale"})
-          print("APPS:", json.dumps(apps, ensure_ascii=False, indent=2))
-          try:
-              app_id = apps["data"]["data"][0]["id"]
-          except Exception:
-              raise SystemExit(0)
+          st, apps = get("/apps", **{"filter[bundleId]": "com.pheapp.fishspot",
+                                     "fields[apps]": "name,bundleId,sku,primaryLocale"})
+          app = apps["data"][0]
+          app_id = app["id"]
+          print("APP:", app_id, app["attributes"])
 
-          builds = get(f"/apps/{app_id}/builds", limit=10, include="preReleaseVersion",
-                       **{"fields[builds]": "version,uploadedDate,expirationDate,expired,processingState,minOsVersion,usesNonExemptEncryption",
-                          "fields[preReleaseVersions]": "version,platform"})
+          st, builds = get("/builds", limit=10,
+                           **{"filter[app]": app_id,
+                              "include": "preReleaseVersion,buildBetaDetail",
+                              "fields[builds]": "version,uploadedDate,expirationDate,expired,processingState,minOsVersion,usesNonExemptEncryption",
+                              "fields[preReleaseVersions]": "version,platform",
+                              "fields[buildBetaDetails]": "internalBuildState,externalBuildState,autoNotifyEnabled"})
+          print("BUILDS_STATUS:", st)
           print("BUILDS:", json.dumps(builds, ensure_ascii=False, indent=2))
 
-          try:
-              bid = builds["data"]["data"][0]["id"]
-              detail = get(f"/builds/{bid}", include="buildBetaDetail,preReleaseVersion,betaBuildLocalizations")
-              print("LATEST_BUILD_DETAIL:", json.dumps(detail, ensure_ascii=False, indent=2))
-          except Exception as e:
-              print("LATEST_BUILD_DETAIL_ERR:", e)
+          st, groups = get("/betaGroups", limit=50,
+                           **{"filter[app]": app_id,
+                              "include": "betaTesters",
+                              "fields[betaGroups]": "name,isInternalGroup,createdDate,publicLinkEnabled,publicLinkLimit,hasAccessToAllBuilds",
+                              "fields[betaTesters]": "email,firstName,lastName,inviteType,state"})
+          print("GROUPS_STATUS:", st)
+          print("GROUPS:", json.dumps(groups, ensure_ascii=False, indent=2))
 
-          groups = get(f"/apps/{app_id}/betaGroups", limit=50, include="betaTesters",
-                       **{"fields[betaGroups]": "name,isInternalGroup,createdDate,publicLinkEnabled,publicLinkLimit,hasAccessToAllBuilds",
-                          "fields[betaTesters]": "email,firstName,lastName,inviteType,state"})
-          print("BETA_GROUPS:", json.dumps(groups, ensure_ascii=False, indent=2))
+          st, locs = get(f"/apps/{app_id}/betaAppLocalizations", limit=20)
+          print("LOCALIZATIONS_STATUS:", st)
+          print("LOCALIZATIONS:", json.dumps(locs, ensure_ascii=False, indent=2))
 
-          testers = get("/betaTesters", limit=100,
-                        **{"fields[betaTesters]": "email,firstName,lastName,inviteType,state"})
-          print("ALL_TESTERS:", json.dumps(testers, ensure_ascii=False, indent=2))
+          st, review = get("/betaAppReviewDetails", **{"filter[app]": app_id, "limit": 10})
+          print("REVIEW_STATUS:", st)
+          print("REVIEW:", json.dumps(review, ensure_ascii=False, indent=2))
 
-          users = get("/users", limit=100,
-                      **{"fields[users]": "username,firstName,lastName,roles,allAppsVisible"})
-          print("USERS:", json.dumps(users, ensure_ascii=False, indent=2))
+          st, versions = get(f"/apps/{app_id}/appStoreVersions", limit=10,
+                             **{"fields[appStoreVersions]": "versionString,platform,appStoreState,createdDate"})
+          print("VERSIONS:", json.dumps(versions, ensure_ascii=False, indent=2))
 
-          locs = get(f"/apps/{app_id}/betaAppLocalizations", limit=20)
-          print("BETA_APP_LOCALIZATIONS:", json.dumps(locs, ensure_ascii=False, indent=2))
-
-          review = get("/betaAppReviewDetails", **{"filter[app]": app_id, "limit": 10})
-          print("BETA_REVIEW_DETAILS:", json.dumps(review, ensure_ascii=False, indent=2))
-
-          # 最新构建关联的 betaBuildLocalization / 构建详情
-          if "bid" in dir():
-              pass
+          # 检查构建是否被分配到任何组 / 是否有 betaBuildLocalization
+          if builds.get("data"):
+              bid = builds["data"][0]["id"]
+              st, bbl = get(f"/builds/{bid}/betaBuildLocalizations", limit=20)
+              print("BUILD_LOCALIZATIONS:", st, json.dumps(bbl, ensure_ascii=False, indent=2))
+              st, bg = get(f"/builds/{bid}/betaGroups", limit=50)
+              print("BUILD_GROUPS:", st, json.dumps(bg, ensure_ascii=False, indent=2))
+              st, bbd = get(f"/builds/{bid}/buildBetaDetail")
+              print("BUILD_BETA_DETAIL:", st, json.dumps(bbd, ensure_ascii=False, indent=2))
           PY
