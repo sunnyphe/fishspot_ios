@@ -54,6 +54,13 @@ struct AlbumView: View {
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 2)
+        // 和网格同处一个 ScrollView 时，LazyVGrid 的命中区域会向上盖住头部：
+        // 点搜索框 / 筛选标签时触摸被下面的头两个相册卡片截走。
+        // 给头部实体背景 + 矩形命中区并抬高层级，让它先于网格接收这一块的触摸。
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .background(Theme.bg)
+        .zIndex(1)
     }
 
     private var gridScroll: some View {

@@ -17,7 +17,6 @@ struct SpotsMapView: View {
     @State private var focusSpan: CLLocationDistance = 12000
     /// 本次居中是否保持当前缩放（列表点钓点、详情页跳地图都要保持）
     @State private var focusKeepsZoom = false
-    @State private var showMapAppChoice = false
     /// 在地图卡片上就地调素材坐标：不弹新地图，就用当前这张图
     @State private var adjust: AdjustSession?
     /// 进入调整态时让地图只看一眼针在不在屏幕内，变化才触发一次平移
@@ -111,16 +110,6 @@ struct SpotsMapView: View {
             }
             // 底部悬浮胶囊标签栏高 58 + 上下留白，把地图上的卡片/面板整体抬到它上方
             .padding(.bottom, 78)
-        }
-        .confirmationDialog("用哪个地图导航？", isPresented: $showMapAppChoice, titleVisibility: .visible) {
-            if let spot = selected, let c = spot.coordinate {
-                ForEach(MapApp.allCases) { a in
-                    Button(a.title) {
-                        MapLauncher.navigate(a, lat: c.0, lng: c.1, name: spot.name)
-                    }
-                }
-            }
-            Button("取消", role: .cancel) {}
         }
         .alert("定位没打开", isPresented: $showLocationAlert) {
             Button("去设置") {
@@ -287,10 +276,8 @@ struct SpotsMapView: View {
                     .accessibilityLabel("调整素材坐标")
                 }
 
-                if spot.coordinate != nil {
-                    Button {
-                        showMapAppChoice = true
-                    } label: {
+                if let c = spot.coordinate {
+                    MapAppChoiceButton(lat: c.0, lng: c.1, name: spot.name) {
                         Image(systemName: "location.north.line")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundColor(Theme.primaryDark)
@@ -298,7 +285,7 @@ struct SpotsMapView: View {
                             .background(Theme.chipBg)
                             .clipShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .accessibilityLabel("导航")
                 }
             }
             .padding(10)

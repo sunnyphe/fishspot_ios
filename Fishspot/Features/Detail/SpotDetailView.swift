@@ -18,7 +18,6 @@ struct SpotDetailView: View {
     @State private var route: EditRoute?
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
-    @State private var showMapAppChoice = false
     /// 分享面板：分享 24 小时公开链接（微信 / 钉钉 / QQ 等打开后展示分享页）
     @State private var sharePayload: SharePayload?
     @State private var sharePreparing = false
@@ -90,16 +89,6 @@ struct SpotDetailView: View {
                 }
             }
             Button("取消", role: .cancel) { pendingDeleteMedia = nil }
-        }
-        .confirmationDialog("用哪个地图导航？", isPresented: $showMapAppChoice, titleVisibility: .visible) {
-            ForEach(MapApp.allCases) { a in
-                Button(a.title) {
-                    if let c = navCoordinate {
-                        MapLauncher.navigate(a, lat: c.0, lng: c.1, name: spot.name)
-                    }
-                }
-            }
-            Button("取消", role: .cancel) {}
         }
         // 详情是 overlay 而不是 NavigationStack push，没有系统自带的 interactivePopGesture，
         // 这里补一个等效手势：从左边缘起手往右拖，跟手位移，超过阈值松手即退出。
@@ -867,9 +856,11 @@ struct SpotDetailView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.white.opacity(0.55))
                 Spacer()
-                if spot.coordinate != nil {
+                if let c = spot.coordinate {
                     smallButton("地图", icon: "map") { goToMap() }
-                    smallButton("导航", icon: "location.north.line") { showMapAppChoice = true }
+                    MapAppChoiceButton(lat: c.0, lng: c.1, name: spot.name) {
+                        smallButtonLabel("导航", icon: "location.north.line")
+                    }
                 }
             }
 
@@ -921,8 +912,10 @@ struct SpotDetailView: View {
                     .font(.system(size: 10.5))
                     .foregroundColor(.white.opacity(0.35))
                 Spacer()
-                if media.lat != nil {
-                    smallButton("导航", icon: "location.north.line") { showMapAppChoice = true }
+                if media.lat != nil, let c = navCoordinate {
+                    MapAppChoiceButton(lat: c.0, lng: c.1, name: spot.name) {
+                        smallButtonLabel("导航", icon: "location.north.line")
+                    }
                 }
             }
 
@@ -1030,19 +1023,23 @@ struct SpotDetailView: View {
 
     private func smallButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5))
-                Text(title)
-                    .font(.system(size: 11))
-            }
-            .foregroundColor(.white.opacity(0.85))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.12))
-            .clipShape(Capsule())
+            smallButtonLabel(title, icon: icon)
         }
         .buttonStyle(.plain)
+    }
+
+    private func smallButtonLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5))
+            Text(title)
+                .font(.system(size: 11))
+        }
+        .foregroundColor(.white.opacity(0.85))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.12))
+        .clipShape(Capsule())
     }
 
     // MARK: - 编辑弹层
