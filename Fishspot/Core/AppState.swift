@@ -4,6 +4,7 @@ import SwiftUI
 enum MainTab: String, CaseIterable {
     case album = "相册"
     case map = "地图"
+    case mine = "我的"
 }
 
 /// 相册展示方式：网格 / 图文列表 / 列表（纯文本，无封面）
@@ -69,7 +70,6 @@ final class AppState: ObservableObject {
     /// 从详情页「在地图中查看」跳过来时要选中的钓点。用 key（uuid）而不是 id：
     /// 本地新建的钓点 id 都是 0，拿 id 会跳到另一个新钓点上去。
     @Published var focusSpotKey: String?
-    @Published var showProfile = false
     @Published var showUpload = false
     @Published var justLoggedIn = false
     /// 是否已开启「面容登录」。开启时把当前 token 另存一份到 Keychain，
@@ -396,7 +396,6 @@ final class AppState: ObservableObject {
         spots = []
         facets = []
         openedSpot = nil
-        showProfile = false
         tab = .album
         query = ""
         filter = "全部"

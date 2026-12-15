@@ -15,21 +15,9 @@ struct AlbumView: View {
     ]
 
     var body: some View {
-        // 工具栏与筛选条固定在顶部，不再跟着相册列表滚：
-        // 早先它们和网格挤在同一个 ScrollView 里，滚动容器的命中区域与绘制位置对不上，
-        // 点「全部 / 星标 / 缩略图-列表」全落空——实际点到了下面的头两个相册卡片，
-        // 表现为「点筛选反而打开了相册」。拆成上下两块之后各自独立命中，问题消失。
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                tools
-                filterBar
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 9)
-            .background(Theme.bg)
-            .zIndex(1)
-
+        // 搜索框与筛选标签随相册列表一起滚动：放在滚动内容的最前面，
+        // 向上滑时它们会和列表一起上移，最终被顶部标题栏遮住。
+        Group {
             if app.albumLayout == .grid {
                 gridScroll
             } else {
@@ -57,9 +45,22 @@ struct AlbumView: View {
         }
     }
 
+    /// 滚动内容的第一块：工具栏（搜索 + 布局切换）+ 筛选标签
+    private var filterHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tools
+            filterBar
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
+    }
+
     private var gridScroll: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
+                filterHeader
+
                 if app.loading && app.spots.isEmpty {
                     ProgressView()
                         .tint(Theme.primary)
@@ -85,17 +86,22 @@ struct AlbumView: View {
                                 }
                         }
                     }
+                    .padding(.horizontal, 12)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 2)
-            .padding(.bottom, 28)
+            // 悬浮胶囊标签栏会占住底部约 78pt，留出足够滚到底的余量
+            .padding(.bottom, 96)
         }
         .refreshable { await app.loadSpots() }
     }
 
     private var rowList: some View {
         List {
+            filterHeader
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
+
             if app.loading && app.spots.isEmpty {
                 ProgressView()
                     .tint(Theme.primary)
@@ -136,6 +142,13 @@ struct AlbumView: View {
                         }
                 }
             }
+
+            // 底部给悬浮胶囊标签栏留出空间
+            Color.clear
+                .frame(height: 86)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -276,7 +289,7 @@ struct AlbumView: View {
             Image(systemName: "fish")
                 .font(.system(size: 34))
                 .foregroundColor(Theme.ink2.opacity(0.35))
-            Text(app.query.isEmpty ? "还没有钓点，点右上角「导入」添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
+            Text(app.query.isEmpty ? "还没有钓点，点右上角「＋」添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
                 .font(.system(size: 13))
                 .foregroundColor(Theme.ink2)
                 .multilineTextAlignment(.center)

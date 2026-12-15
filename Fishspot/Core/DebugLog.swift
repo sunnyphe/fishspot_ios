@@ -8,7 +8,7 @@ import Foundation
 ///
 /// 注意：这是当前开发阶段临时功能，正式版本发布前需要整体移除：
 /// 1) 删除本文件；
-/// 2) 删除 ProfileSheet 里的「调试日志上传」开关；
+/// 2) 删除 ProfileTabView 里的「调试日志上传」开关；
 /// 3) 删除各处的 `DebugLog.info/warn/error` 调用；
 /// 4) 删除服务端 `/api/debug/logs` 接口。
 final class DebugLog {

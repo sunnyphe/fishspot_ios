@@ -1,8 +1,23 @@
 import SwiftUI
+import UIKit
 
 @main
 struct FishspotApp: App {
     @StateObject private var app = AppState()
+
+    init() {
+        // 顶部标题栏（方案 3）：暖色半透明毛玻璃
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterialLight)
+        appearance.backgroundColor = UIColor(Theme.bg).withAlphaComponent(0.72)
+        appearance.shadowColor = .clear
+        appearance.titleTextAttributes = [.foregroundColor: UIColor(Theme.ink)]
+        UINavigationBar.appearance().standardAppearance = appearance
+        UINavigationBar.appearance().scrollEdgeAppearance = appearance
+        UINavigationBar.appearance().compactAppearance = appearance
+        UINavigationBar.appearance().tintColor = UIColor(Theme.primaryDark)
+    }
 
     var body: some Scene {
         WindowGroup {

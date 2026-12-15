@@ -109,6 +109,8 @@ struct SpotsMapView: View {
                     }
                 }
             }
+            // 底部悬浮胶囊标签栏高 58 + 上下留白，把地图上的卡片/面板整体抬到它上方
+            .padding(.bottom, 78)
         }
         .confirmationDialog("用哪个地图导航？", isPresented: $showMapAppChoice, titleVisibility: .visible) {
             if let spot = selected, let c = spot.coordinate {

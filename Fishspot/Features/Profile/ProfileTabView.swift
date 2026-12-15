@@ -1,9 +1,8 @@
 import SwiftUI
 
 @MainActor
-struct ProfileSheet: View {
+struct ProfileTabView: View {
     @EnvironmentObject var app: AppState
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var mgr = UploadManager.shared
 
     @State private var legalDoc: LegalDoc?
@@ -13,27 +12,18 @@ struct ProfileSheet: View {
     @AppStorage(DebugLog.enabledKey) private var debugLogUpload = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    profileHead
-                    menu
-                    footer
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 30)
+        ScrollView {
+            VStack(spacing: 18) {
+                profileHead
+                menu
+                footer
             }
-            .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("账号")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { dismiss() }
-                        .foregroundColor(Theme.primary)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            // 悬浮胶囊标签栏占住底部，留足滚动余量
+            .padding(.bottom, 112)
         }
+        .background(Theme.bg.ignoresSafeArea())
         .sheet(item: $legalDoc) { doc in
             LegalView(doc: doc)
         }
@@ -42,7 +32,6 @@ struct ProfileSheet: View {
         }
         .confirmationDialog("确定退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) {
-                dismiss()
                 app.logout()
             }
             Button("取消", role: .cancel) {}
