@@ -60,6 +60,21 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 下载地址：Actions 里最新一次 `Build unsigned IPA` 的 artifact，或
 [Releases](https://github.com/sunnyphe/fishspot_ios/releases) 中对应版本的 IPA。
 
+## Ad Hoc 开发版（OTA 快速安装）
+
+日常开发测试使用 Ad Hoc 分发，绕过 TestFlight 的构建处理等待：
+
+1. 推送 `v*` tag（或手动触发）后，`Build Ad Hoc (OTA)` 工作流在 macOS runner 上
+   使用 App Store Connect API Key 自动签名并导出 Ad Hoc IPA；
+2. 工作流内的脚本会先把 `ADHOC_DEVICE_UDIDS` 中列出的设备 UDID 登记到开发者后台，
+   再导出包含这些 UDID 的描述文件；
+3. IPA 与 `install.json` 作为 artifact 上传，沙箱上的 `adhoc_poller.py` 自动取回并发布到
+   `https://fishspot.pheapp.com/install/<私有token>/`（安装页与 manifest 均带私有 token）；
+4. iPhone 用 **Safari** 打开安装页，点「安装到 iPhone」即可直接安装，无需电脑参与。
+
+> Ad Hoc 包仅能安装到 UDID 已登记的 iPhone（每年最多 100 台），描述文件一年有效。
+> 正式内测仍会由 `Upload to TestFlight` 工作流同步上传 TestFlight。
+
 ## 与网页版的功能对照
 
 | 模块 | 网页（手机版） | iOS |
