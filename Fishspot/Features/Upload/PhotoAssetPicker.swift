@@ -278,7 +278,7 @@ final class PhotoPickerModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         return imageManager.requestImage(for: asset, targetSize: size,
                                          contentMode: .aspectFill, options: options) { [weak self] image, info in
             let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-            let degraded = (info?[PHImageIsDegradedKey] as? Bool) ?? false
+            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             DispatchQueue.main.async {
                 if let image, !cancelled, !degraded {
                     self?.thumbCache.setObject(image, forKey: key)
@@ -332,7 +332,7 @@ final class PhotoAssetCell: UICollectionViewCell {
         contentView.backgroundColor = UIColor(Theme.chipBg)
         contentView.clipsToBounds = true
 
-        imageView.contentMode = .aspectFill
+        imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(imageView)
@@ -919,7 +919,7 @@ struct PhotoAssetPreview: View {
             let target = CGSize(width: 2048, height: 2048)
             PHImageManager.default().requestImage(for: asset, targetSize: target,
                                                  contentMode: .aspectFit, options: options) { img, info in
-                let degraded = (info?[PHImageIsDegradedKey] as? Bool) ?? false
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
                 if degraded { return }
                 DispatchQueue.main.async {
                     self.loading = false
