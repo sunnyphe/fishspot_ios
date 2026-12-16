@@ -1,5 +1,12 @@
+import Combine
 import Foundation
 import SwiftUI
+
+enum MapMode: String {
+    case standard
+    case satellite
+    case historical
+}
 
 enum MainTab: String, CaseIterable {
     case album = "相册"
@@ -71,14 +78,37 @@ final class AppState: ObservableObject {
     /// 本地新建的钓点 id 都是 0，拿 id 会跳到另一个新钓点上去。
     @Published var focusSpotKey: String?
     @Published var showUpload = false
+    @Published var showCamera = false
+    @Published var showMembership = false
+    /// 地图模式：标准 / 卫星 / 历史影像（会员）
+    @Published var mapMode: MapMode = {
+        if let raw = UserDefaults.standard.string(forKey: "fs_mapMode"),
+           let mode = MapMode(rawValue: raw) { return mode }
+        return UserDefaults.standard.bool(forKey: "fs_mapSatellite") ? .satellite : .standard
+    }()
+    /// 历史影像年份
+    @Published var historicalYear: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "fs_historicalYear")
+        if HistoricalImagery.availableYears.contains(saved) { return saved }
+        return HistoricalImagery.availableYears.last ?? 2024
+    }()
     @Published var justLoggedIn = false
     /// 是否已开启「面容登录」。开启时把当前 token 另存一份到 Keychain，
     /// 退出登录后仍可用面容 ID 重新进入同一个账号。
     @Published var faceIDEnabled: Bool = UserDefaults.standard.bool(forKey: "fs_faceIDEnabled")
 
     private(set) var token: String?
+    private var cancellables = Set<AnyCancellable>()
 
     init() {
+        // 会员状态决定本地/云端模式：非会员只在本机使用，不拉取也不上传云端
+        SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
+        MembershipStore.shared.$activeProductID
+            .receive(on: RunLoop.main)
+            .sink { [weak self] productID in
+                self?.applyMembership(productID != nil)
+            }
+            .store(in: &cancellables)
         // 上传队列是单例，跑完一批（含被系统掐断后续传完成）时刷新相册
         UploadManager.shared.onBatchDone = { [weak self] ok in
             Task { @MainActor in
@@ -95,6 +125,44 @@ final class AppState: ObservableObject {
         SyncService.shared.onSpotsChanged = { [weak self] in
             Task { @MainActor in self?.applySyncResult() }
         }
+    }
+
+    var isMember: Bool { MembershipStore.shared.isMember }
+
+    private func applyMembership(_ member: Bool) {
+        let changed = SyncService.shared.setLocalOnly(!member)
+        if !member {
+            if mapMode == .historical {
+                mapMode = .standard
+                UserDefaults.standard.set(mapMode.rawValue, forKey: "fs_mapMode")
+                UserDefaults.standard.set(false, forKey: "fs_mapSatellite")
+            }
+            return
+        }
+        guard changed, account != nil else { return }
+        // 刚开通会员：恢复云端队列并同步一次
+        UploadManager.shared.retryAll()
+        Task { [weak self] in
+            await SyncService.shared.syncNow()
+            self?.applySyncResult()
+        }
+    }
+
+    func setMapMode(_ mode: MapMode) {
+        if mode == .historical && !MembershipStore.shared.isMember {
+            showMembership = true
+            return
+        }
+        guard mapMode != mode else { return }
+        mapMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "fs_mapMode")
+        UserDefaults.standard.set(mode == .satellite, forKey: "fs_mapSatellite")
+    }
+
+    func setHistoricalYear(_ year: Int) {
+        guard HistoricalImagery.availableYears.contains(year), historicalYear != year else { return }
+        historicalYear = year
+        UserDefaults.standard.set(year, forKey: "fs_historicalYear")
     }
 
     /// 本地队列变化后刷新界面（不联网）
@@ -235,6 +303,8 @@ final class AppState: ObservableObject {
             // 续期后的 token 同步给面容登录的存档
             if faceIDEnabled { Keychain.save(saved, for: "fs_bio_token") }
             if !mustChangePwd {
+                await MembershipStore.shared.refreshEntitlements()
+                SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
                 await loadSpots()
                 DebugLog.info("启动：钓点加载完成 count=\(spots.count)")
                 // 上次没传完的任务，登录态恢复后立刻续传
@@ -290,6 +360,8 @@ final class AppState: ObservableObject {
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             justLoggedIn = true
             if !mustChangePwd {
+                await MembershipStore.shared.refreshEntitlements()
+                SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
                 await loadSpots()
                 UploadManager.shared.activate(accountId: me.id)
             }
@@ -319,6 +391,8 @@ final class AppState: ObservableObject {
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
         if !mustChangePwd {
+            await MembershipStore.shared.refreshEntitlements()
+            SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
             await loadSpots()
             UploadManager.shared.activate(accountId: resp.account.id)
         }

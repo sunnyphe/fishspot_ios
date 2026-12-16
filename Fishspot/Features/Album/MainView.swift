@@ -13,17 +13,17 @@ struct MainView: View {
                 case .album:
                     NavigationStack {
                         AlbumView(namespace: ns)
-                            .navPageChrome(title: "小包钓点")
+                            .navPageChrome(title: "小包钓点", action: .add)
                     }
                 case .map:
                     NavigationStack {
                         SpotsMapView(namespace: ns)
-                            .navPageChrome(title: "地图")
+                            .navPageChrome(title: "地图", action: .mapSwitch)
                     }
                 case .mine:
                     NavigationStack {
                         ProfileTabView()
-                            .navPageChrome(title: "我的")
+                            .navPageChrome(title: "我的", action: .none)
                     }
                 }
             }
@@ -35,14 +35,12 @@ struct MainView: View {
                     .transition(.opacity)
             }
 
-            // 方案 3「悬浮胶囊」：底部固定一条悬浮毛玻璃胶囊，选中项整块橙底白字。
+            // 方案 1「暖橙经典」：固定白底标签栏 + 顶部细线，选中项浅橙胶囊。
             // 放在最上层但低于详情页（zIndex 20），进入详情时隐藏。
             if app.openedSpot == nil {
-                VStack {
+                VStack(spacing: 0) {
                     Spacer()
-                    FloatingTabBar()
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
+                    ClassicTabBar()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .zIndex(25)
@@ -53,7 +51,7 @@ struct MainView: View {
                 VStack {
                     Spacer()
                     ToastView(text: toast)
-                        .padding(.bottom, 96)
+                        .padding(.bottom, 74)
                 }
                 .zIndex(40)
                 .allowsHitTesting(false)
@@ -62,6 +60,19 @@ struct MainView: View {
         .sheet(isPresented: $app.showUpload) {
             UploadSheet()
         }
+        .fullScreenCover(isPresented: $app.showCamera) {
+            CameraFlowView()
+        }
+        .sheet(isPresented: $app.showMembership) {
+            NavigationStack {
+                MembershipView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { app.showMembership = false }
+                        }
+                    }
+            }
+        }
         .animation(.spring(response: 0.34, dampingFraction: 0.88), value: app.openedSpot?.id)
         .animation(.easeOut(duration: 0.18), value: app.tab)
     }
@@ -69,15 +80,22 @@ struct MainView: View {
 
 // MARK: - 顶部标题栏（导航栏）
 
+enum NavPageAction {
+    case none
+    case add
+    case mapSwitch
+}
+
 extension View {
-    /// 三个标签页共用的顶部标题栏：标题居中粗体，右侧是圆圈＋导入。
+    /// 三个标签页共用的顶部标题栏：标题居中粗体，右侧是页面操作。
     /// 用系统导航栏承载，滚动时内容会自然地从标题栏下方穿过并被其遮住；
     /// 「我的」里推入二级页时也能保留系统返回按钮。
-    func navPageChrome(title: String) -> some View {
+    func navPageChrome(title: String, action: NavPageAction = .none) -> some View {
         self
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color.white, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Text(title)
@@ -85,27 +103,46 @@ extension View {
                         .foregroundColor(Theme.ink)
                         .kerning(0.3)
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    ImportToolbarButton()
+                if action != .none {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        switch action {
+                        case .add:
+                            AddToolbarButton()
+                        case .mapSwitch:
+                            MapSwitchToolbarButton()
+                        case .none:
+                            EmptyView()
+                        }
+                    }
                 }
             }
     }
 }
 
+/// 右上角圆圈＋：点开是「导入 / 拍照」菜单
 @MainActor
-struct ImportToolbarButton: View {
+struct AddToolbarButton: View {
     @EnvironmentObject var app: AppState
     @ObservedObject private var uploads = UploadManager.shared
 
     var body: some View {
-        Button {
-            app.showUpload = true
+        Menu {
+            Button {
+                app.showUpload = true
+            } label: {
+                Label("导入", systemImage: "photo.on.rectangle")
+            }
+            Button {
+                app.showCamera = true
+            } label: {
+                Label("拍照", systemImage: "camera")
+            }
         } label: {
             ZStack {
                 Circle()
                     .fill(Theme.primary)
                     .frame(width: 34, height: 34)
-                    .shadow(color: Theme.primary.opacity(0.34), radius: 8, x: 0, y: 5)
+                    .shadow(color: Theme.primary.opacity(0.32), radius: 6, x: 0, y: 4)
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
@@ -122,38 +159,82 @@ struct ImportToolbarButton: View {
                         .offset(x: 4, y: -4)
                 }
             }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("导入素材")
+        .accessibilityLabel("添加")
     }
 }
 
-// MARK: - 底部悬浮胶囊标签栏
+/// 地图页右上角「地图切换」：标准 / 卫星 / 历史影像（会员）
+@MainActor
+struct MapSwitchToolbarButton: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject private var membership = MembershipStore.shared
 
-struct FloatingTabBar: View {
+    var body: some View {
+        Menu {
+            Button {
+                app.setMapMode(.standard)
+            } label: {
+                Label(app.mapMode == .standard ? "标准 ✓" : "标准",
+                      systemImage: "map")
+            }
+            Button {
+                app.setMapMode(.satellite)
+            } label: {
+                Label(app.mapMode == .satellite ? "卫星 ✓" : "卫星",
+                      systemImage: "globe.americas.fill")
+            }
+            Button {
+                app.setMapMode(.historical)
+            } label: {
+                Label(app.mapMode == .historical ? "历史影像 ✓" : "历史影像",
+                      systemImage: "crown.fill")
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text("地图切换")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .opacity(0.75)
+            }
+            .foregroundColor(Theme.primaryDark)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(Theme.chipBg)
+            .clipShape(Capsule())
+            .frame(height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("地图切换")
+    }
+}
+
+// MARK: - 方案 1「暖橙经典」底部标签栏
+
+struct ClassicTabBar: View {
     @EnvironmentObject var app: AppState
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(MainTab.allCases, id: \.self) { tab in
-                tabButton(tab)
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Theme.line)
+                .frame(height: 0.7)
+            HStack(spacing: 0) {
+                ForEach(MainTab.allCases, id: \.self) { tab in
+                    tabButton(tab)
+                }
             }
+            .frame(height: 49)
+            .padding(.horizontal, 6)
         }
-        .padding(6)
-        .frame(height: 58)
-        .background {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 30, style: .continuous)
-                        .fill(Color.white.opacity(0.70))
-                )
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .stroke(Theme.line.opacity(0.9), lineWidth: 1)
+        .background(
+            Color.white
+                .ignoresSafeArea(edges: .bottom)
         )
-        .shadow(color: Theme.ink.opacity(0.18), radius: 18, x: 0, y: 9)
     }
 
     private func tabButton(_ tab: MainTab) -> some View {
@@ -162,23 +243,26 @@ struct FloatingTabBar: View {
             guard app.tab != tab else { return }
             withAnimation(.easeOut(duration: 0.16)) { app.tab = tab }
         } label: {
-            HStack(spacing: 5) {
-                TabGlyph(tab: tab, color: active ? .white : Theme.ink2)
-                    .frame(width: 20, height: 20)
+            VStack(spacing: 2) {
+                ZStack {
+                    if active {
+                        Capsule(style: .continuous)
+                            .fill(Theme.chipBg)
+                            .frame(width: 54, height: 29)
+                    }
+                    TabGlyph(tab: tab, color: active ? Theme.primaryDark : Theme.ink2)
+                        .frame(width: active ? 21 : 24, height: active ? 21 : 24)
+                }
+                .frame(width: 54, height: 29)
+
                 Text(tab.rawValue)
-                    .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                    .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                    .foregroundColor(active ? Theme.primaryDark : Theme.ink2)
                     .lineLimit(1)
             }
-            .foregroundColor(active ? .white : Theme.ink2)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if active {
-                    Capsule(style: .continuous)
-                        .fill(Theme.primary)
-                        .shadow(color: Theme.primary.opacity(0.30), radius: 6, x: 0, y: 4)
-                }
-            }
-            .contentShape(Capsule())
+            .padding(.top, 2)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tab.rawValue)

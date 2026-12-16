@@ -97,7 +97,7 @@ struct AlbumView: View {
                 }
             }
             // 悬浮胶囊标签栏会占住底部约 78pt，留出足够滚到底的余量
-            .padding(.bottom, 96)
+            .padding(.bottom, 76)
         }
         .refreshable { await app.loadSpots() }
     }

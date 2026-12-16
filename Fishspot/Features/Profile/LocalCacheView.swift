@@ -8,6 +8,7 @@ import SwiftUI
 struct LocalCacheView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject private var uploads = UploadManager.shared
+    @ObservedObject private var membership = MembershipStore.shared
 
     @State private var originals = MediaCacheUsage()
     @State private var previews = MediaCacheUsage()
@@ -43,7 +44,9 @@ struct LocalCacheView: View {
                     confirmClearPreviews = true
                 }
 
-                pendingCard
+                if uploads.pendingCount > 0 || membership.isMember {
+                    pendingCard
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -54,24 +57,28 @@ struct LocalCacheView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
         .onChange(of: uploads.tasks) { _ in reload() }
-        .confirmationDialog("清理后，已加载的原图/原片会从本机删除；下次预览需要重新加载。",
+        .confirmationDialog("清理后，已加载的云端原图/原片会从本机删除；下次预览需要重新加载。本机本地素材会保留。",
                             isPresented: $confirmClearOriginals,
                             titleVisibility: .visible) {
             Button("清理原图", role: .destructive) {
-                OriginalStore.clearAll()
+                OriginalStore.clearAll(preserving: SyncService.shared.localMediaUuids)
                 reload()
-                app.showToast("已清理原图缓存")
+                app.showToast(SyncService.shared.localOnly
+                              ? "已清理缓存，本机本地素材已保留"
+                              : "已清理原图缓存")
             }
             Button("取消", role: .cancel) {}
         }
-        .confirmationDialog("清理兼容预览不会删除原图，只是下次要多下载一次。",
+        .confirmationDialog("清理兼容预览不会删除原图，也不会删除本机本地素材，只是下次要多下载一次。",
                             isPresented: $confirmClearPreviews,
                             titleVisibility: .visible) {
             Button("清理兼容预览", role: .destructive) {
-                LocalPreview.clearAll()
+                LocalPreview.clearAll(preserving: SyncService.shared.localMediaUuids)
                 ImageCache.shared.removeAll()
                 reload()
-                app.showToast("已清理兼容预览")
+                app.showToast(SyncService.shared.localOnly
+                              ? "已清理缓存，本机本地素材已保留"
+                              : "已清理兼容预览")
             }
             Button("取消", role: .cancel) {}
         }

@@ -6,6 +6,8 @@ import StoreKit
 /// 点订阅会给出明确提示而不是静默失败。
 @MainActor
 final class MembershipStore: ObservableObject {
+    static let shared = MembershipStore()
+
     static let monthlyID = "com.pheapp.fishspot.member.monthly"
     static let yearlyID = "com.pheapp.fishspot.member.yearly"
 
@@ -15,7 +17,7 @@ final class MembershipStore: ObservableObject {
     @Published private(set) var purchasing = false
     @Published var message = ""
 
-    init() {
+    private init() {
         Task { [weak self] in
             for await result in Transaction.updates {
                 guard let self else { return }

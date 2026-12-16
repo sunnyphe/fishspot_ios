@@ -13,15 +13,17 @@ final class SpotAnnotation: NSObject, MKAnnotation {
     let hasVideo: Bool
     let coordinate: CLLocationCoordinate2D
 
-    init?(spot: Spot) {
+    init?(spot: Spot, useWGS: Bool = false) {
         guard let c = spot.coordinate else { return nil }
         spotKey = spot.key
         title = spot.name
         subtitle = spot.place
         count = spot.count
         hasVideo = spot.hasVideoFlag
-        // 库里存的是 WGS-84，底图是 GCJ-02，不转的话针会偏出去约 500 米
-        coordinate = ChinaCoord.toMap(lat: c.0, lng: c.1)
+        // 库里存的是 WGS-84；标准/卫星底图是 GCJ-02，需要纠偏；
+        // 历史影像本身是 WGS-84 地理瓦片，直接用原坐标，避免错位。
+        coordinate = useWGS ? CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
+            : ChinaCoord.toMap(lat: c.0, lng: c.1)
     }
 }
 
@@ -37,7 +39,7 @@ final class MapAdjustPin: NSObject, MKAnnotation {
 
 /// 钓点中心：配合阈值圈告诉用户「再远就要拆成新钓点」
 final class MapAdjustCenterPin: NSObject, MKAnnotation {
-    let coordinate: CLLocationCoordinate2D
+    @objc dynamic var coordinate: CLLocationCoordinate2D
     init(coordinate: CLLocationCoordinate2D) {
         self.coordinate = coordinate
         super.init()
@@ -85,9 +87,30 @@ struct SpotMapSurface: UIViewRepresentable {
     var adjustFocusToken: Int = 0
     /// 刚保存成功的位置：用「已保存」样式的针多停一会儿，让用户看清它落在哪
     var savedPin: CLLocationCoordinate2D? = nil
+    /// 历史影像年份；nil 表示标准/卫星底图
+    var historicalYear: Int? = nil
     /// 拖动大头针或点地图都会回这里
     var onAdjustMove: ((CLLocationCoordinate2D) -> Void)? = nil
     let onSelect: (String) -> Void
+
+    /// 历史影像用原始 WGS-84，其余底图用 GCJ-02
+    var isHistorical: Bool { historicalYear != nil }
+
+    /// 业务坐标（WGS-84）→ 当前底图坐标
+    private func mapCoordinate(lat: Double, lng: Double) -> CLLocationCoordinate2D {
+        if isHistorical { return CLLocationCoordinate2D(latitude: lat, longitude: lng) }
+        return ChinaCoord.toMap(lat: lat, lng: lng)
+    }
+
+    private func mapCoordinate(_ c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        mapCoordinate(lat: c.latitude, lng: c.longitude)
+    }
+
+    /// 当前底图坐标 → 业务坐标（WGS-84）
+    private func wgsCoordinate(from c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        if isHistorical { return c }
+        return ChinaCoord.fromMap(c)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -99,8 +122,9 @@ struct SpotMapSurface: UIViewRepresentable {
         mv.showsScale = false
         mv.isRotateEnabled = false
         mv.isPitchEnabled = false
-        // 授权之后地图上会多一个蓝点，配合右下角「定位到我」用
-        mv.showsUserLocation = true
+        // 授权之后地图上会多一个蓝点，配合右下角「定位到我」用；
+        // 历史影像与定位蓝点坐标基准不同，隐藏蓝点避免错位
+        mv.showsUserLocation = !isHistorical
         mv.pointOfInterestFilter = .excludingAll
 
         // 调整态下点地图任意位置就挪针（手机上比拖拽好按）
@@ -119,8 +143,24 @@ struct SpotMapSurface: UIViewRepresentable {
             mv.mapType = mapType
         }
 
+        let coordinator = context.coordinator
+        // 底图在 标准/卫星（GCJ-02）与 历史影像（WGS-84）之间切换时，
+        // 把当前视野中心换算到新坐标系，保证用户看的是同一片地理区域
+        if coordinator.lastHistorical != isHistorical {
+            let oldCenter = mv.centerCoordinate
+            let wgs = coordinator.lastHistorical ? oldCenter : ChinaCoord.fromMap(oldCenter)
+            let newCenter = isHistorical ? wgs : ChinaCoord.toMap(wgs)
+            coordinator.lastHistorical = isHistorical
+            mv.setCenter(newCenter, animated: false)
+        }
+        if coordinator.lastShowsUserLocation != !isHistorical {
+            coordinator.lastShowsUserLocation = !isHistorical
+            mv.showsUserLocation = !isHistorical
+        }
+        coordinator.syncHistoricalOverlay(mv, year: historicalYear)
+
         // 增量更新标注：只在集合或坐标变化时增删，避免每次选中都重建（重建会闪）
-        let want = spots.compactMap { SpotAnnotation(spot: $0) }
+        let want = spots.compactMap { SpotAnnotation(spot: $0, useWGS: isHistorical) }
         let wantKeys = Set(want.map { $0.spotKey })
         let have = mv.annotations.compactMap { $0 as? SpotAnnotation }
         let haveKeys = Set(have.map { $0.spotKey })
@@ -141,12 +181,14 @@ struct SpotMapSurface: UIViewRepresentable {
         // 首次进入：先恢复上次离开时的视野（缩放不变），没有记录才以第一个钓点为圆心。
         // 这一步必须在「居中目标」之前：新地图的默认 region 是世界范围，
         // 如果先 setCenter，就会把「保持缩放」保持成默认的世界缩放。
-        if !context.coordinator.didCenter {
-            context.coordinator.didCenter = true
+        if !coordinator.didCenter {
+            coordinator.didCenter = true
             if let c = initialCenter {
+                // MapCameraStore 统一存 WGS-84，按当前底图换算后再显示
+                let display = mapCoordinate(c)
                 mv.setRegion(
                     MKCoordinateRegion(
-                        center: c,
+                        center: display,
                         latitudinalMeters: initialSpan,
                         longitudinalMeters: initialSpan
                     ),
@@ -164,10 +206,10 @@ struct SpotMapSurface: UIViewRepresentable {
         }
 
         // 指定了居中目标就跟着它走（token 变了才执行，避免每次重绘重置视野）
-        if let f = focus, context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            context.coordinator.didCenter = true
-            let point = ChinaCoord.toMap(f)
+        if let f = focus, coordinator.lastFocusToken != focusToken {
+            coordinator.lastFocusToken = focusToken
+            coordinator.didCenter = true
+            let point = mapCoordinate(f)
             if focusKeepsZoom {
                 // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span
                 mv.setCenter(point, animated: true)
@@ -180,12 +222,12 @@ struct SpotMapSurface: UIViewRepresentable {
         }
 
         // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
-        syncAdjustLayers(mv, coordinator: context.coordinator)
+        syncAdjustLayers(mv, coordinator: coordinator)
 
         // 刚保存成功的位置：绿色对勾针，停一会儿再消失，避免针一撤就像「弹回原处」
         if let sp = savedPin {
-            let mapSp = ChinaCoord.toMap(sp)
-            let cur = context.coordinator.savedPinAnnotation
+            let mapSp = mapCoordinate(sp)
+            let cur = coordinator.savedPinAnnotation
             let same = cur.map {
                 abs($0.coordinate.latitude - mapSp.latitude) <= 1e-9
                     && abs($0.coordinate.longitude - mapSp.longitude) <= 1e-9
@@ -193,18 +235,18 @@ struct SpotMapSurface: UIViewRepresentable {
             if !same {
                 if let cur = cur { mv.removeAnnotation(cur) }
                 let a = MapSavedPin(coordinate: mapSp)
-                context.coordinator.savedPinAnnotation = a
+                coordinator.savedPinAnnotation = a
                 mv.addAnnotation(a)
             }
-        } else if let a = context.coordinator.savedPinAnnotation {
+        } else if let a = coordinator.savedPinAnnotation {
             mv.removeAnnotation(a)
-            context.coordinator.savedPinAnnotation = nil
+            coordinator.savedPinAnnotation = nil
         }
 
         // 进入调整态时若针落在屏幕外，只平移过去（保持用户当前的缩放级别）
-        if let pin = adjustPin, context.coordinator.lastAdjustFocusToken != adjustFocusToken {
-            context.coordinator.lastAdjustFocusToken = adjustFocusToken
-            let mapPin = ChinaCoord.toMap(pin)
+        if let pin = adjustPin, coordinator.lastAdjustFocusToken != adjustFocusToken {
+            coordinator.lastAdjustFocusToken = adjustFocusToken
+            let mapPin = mapCoordinate(pin)
             let rect = mv.visibleMapRect
             // 中间安全区之外才动，避免刚进来就跳一下
             let safe = rect.insetBy(dx: rect.size.width * 0.06, dy: rect.size.height * 0.14)
@@ -244,25 +286,39 @@ struct SpotMapSurface: UIViewRepresentable {
 
         if let ann = coordinator.adjustPinAnnotation {
             // 拖拽过程中回调会回写坐标，差值极小就跳过，避免抖动
-            let mapPin = ChinaCoord.toMap(pin)
+            let mapPin = mapCoordinate(pin)
             if abs(ann.coordinate.latitude - mapPin.latitude) > 1e-9
                 || abs(ann.coordinate.longitude - mapPin.longitude) > 1e-9 {
                 ann.coordinate = mapPin
             }
         } else {
-            let ann = MapAdjustPin(coordinate: ChinaCoord.toMap(pin))
+            let ann = MapAdjustPin(coordinate: mapCoordinate(pin))
             coordinator.adjustPinAnnotation = ann
             mv.addAnnotation(ann)
         }
 
         if let center = adjustCenter {
-            let mapCenter = ChinaCoord.toMap(center)
-            if coordinator.adjustCenterAnnotation == nil {
+            let mapCenter = mapCoordinate(center)
+            if let ann = coordinator.adjustCenterAnnotation {
+                if abs(ann.coordinate.latitude - mapCenter.latitude) > 1e-9
+                    || abs(ann.coordinate.longitude - mapCenter.longitude) > 1e-9 {
+                    ann.coordinate = mapCenter
+                }
+            } else {
                 let ann = MapAdjustCenterPin(coordinate: mapCenter)
                 coordinator.adjustCenterAnnotation = ann
                 mv.addAnnotation(ann)
             }
-            if coordinator.adjustCircle == nil {
+            let needsCircle: Bool
+            if let c = coordinator.adjustCircle {
+                needsCircle = abs(c.coordinate.latitude - mapCenter.latitude) > 1e-9
+                    || abs(c.coordinate.longitude - mapCenter.longitude) > 1e-9
+                    || abs(c.radius - max(adjustRadius, 10)) > 0.5
+                if needsCircle { mv.removeOverlay(c); coordinator.adjustCircle = nil }
+            } else {
+                needsCircle = true
+            }
+            if needsCircle {
                 let circle = MKCircle(center: mapCenter, radius: max(adjustRadius, 10))
                 coordinator.adjustCircle = circle
                 mv.addOverlay(circle)
@@ -275,6 +331,9 @@ struct SpotMapSurface: UIViewRepresentable {
         var didCenter = false
         var lastFocusToken = -1
         var lastAdjustFocusToken = -1
+        var lastHistorical = false
+        var lastShowsUserLocation = true
+        var historicalOverlay: HistoricalTileOverlay?
         var adjustPinAnnotation: MapAdjustPin?
         var adjustCenterAnnotation: MapAdjustCenterPin?
         var adjustCircle: MKCircle?
@@ -282,6 +341,22 @@ struct SpotMapSurface: UIViewRepresentable {
 
         init(_ parent: SpotMapSurface) {
             self.parent = parent
+            self.lastHistorical = parent.isHistorical
+            self.lastShowsUserLocation = !parent.isHistorical
+        }
+
+        func syncHistoricalOverlay(_ mapView: MKMapView, year: Int?) {
+            if let current = historicalOverlay {
+                if year == nil || current.year != year {
+                    mapView.removeOverlay(current)
+                    historicalOverlay = nil
+                }
+            }
+            if let year, historicalOverlay == nil {
+                let overlay = HistoricalTileOverlay(year: year)
+                historicalOverlay = overlay
+                mapView.addOverlay(overlay, level: .aboveLabels)
+            }
         }
 
         /// 用户拖动、缩放（以及程序设置视野）后记下当前中心与米制跨度，
@@ -292,10 +367,15 @@ struct SpotMapSurface: UIViewRepresentable {
             guard didCenter else { return }
             let region = mapView.region
             let span = max(region.span.latitudeDelta, region.span.longitudeDelta) * 111_000
-            parent.onRegionChange?(region.center, span)
+            // 统一回写 WGS-84，下次不论从哪种底图进入都能还原到同一片区域
+            let centerWGS = parent.isHistorical ? region.center : ChinaCoord.fromMap(region.center)
+            parent.onRegionChange?(centerWGS, span)
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if overlay is HistoricalTileOverlay {
+                return HistoricalTileRenderer(overlay: overlay)
+            }
             if let circle = overlay as? MKCircle {
                 let r = MKCircleRenderer(circle: circle)
                 r.strokeColor = UIColor(Theme.primaryDark).withAlphaComponent(0.7)
@@ -374,8 +454,9 @@ struct SpotMapSurface: UIViewRepresentable {
                      didChange newState: MKAnnotationView.DragState,
                      fromOldState oldState: MKAnnotationView.DragState) {
             guard newState == .ending, let p = view.annotation as? MapAdjustPin else { return }
-            // 地图给的是 GCJ-02，回传给业务层前折回 WGS-84，否则每次拖动都会累积约 500 米的漂移
-            parent.onAdjustMove?(ChinaCoord.fromMap(p.coordinate))
+            // 地图给的是当前底图坐标：标准/卫星是 GCJ-02，需要折回 WGS-84；
+            // 历史影像本身就是 WGS-84，直接回传
+            parent.onAdjustMove?(parent.wgsCoordinate(from: p.coordinate))
         }
 
         // MARK: - 点地图挪针
@@ -383,7 +464,7 @@ struct SpotMapSurface: UIViewRepresentable {
         @objc func handleTap(_ g: UITapGestureRecognizer) {
             guard parent.adjustPin != nil, let mv = g.view as? MKMapView else { return }
             let onMap = mv.convert(g.location(in: mv), toCoordinateFrom: mv)
-            parent.onAdjustMove?(ChinaCoord.fromMap(onMap))
+            parent.onAdjustMove?(parent.wgsCoordinate(from: onMap))
         }
 
         /// 点在大头针上交给拖拽，别被单击手势吞掉；不在调整态时干脆不接收

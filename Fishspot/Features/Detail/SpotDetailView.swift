@@ -105,8 +105,11 @@ struct SpotDetailView: View {
 
             // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
             // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
-            await APIClient.shared.ensureFreshMediaToken()
-            await app.refreshSpot(spot.id)
+            // 非会员纯本地模式没有云端素材，不需要续签也不需要刷新。
+            if !SyncService.shared.localOnly {
+                await APIClient.shared.ensureFreshMediaToken()
+                await app.refreshSpot(spot.id)
+            }
             if index >= medias.count { index = 0 }
             // 同步可能把「本地待上传」换成服务端记录，素材的本地路径会变；
             // 同步完成后再按最新数据决定一次用原图还是压缩版。
@@ -196,6 +199,10 @@ struct SpotDetailView: View {
             Menu {
                 Button {
                     guard !sharePreparing else { return }
+                    if SyncService.shared.localOnly {
+                        app.showToast("开通会员后可使用云端同步与分享")
+                        return
+                    }
                     showShareConsent = true
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
@@ -1117,6 +1124,10 @@ struct SpotDetailView: View {
     @MainActor
     private func prepareShare() async {
         guard !sharePreparing else { return }
+        if SyncService.shared.localOnly {
+            app.showToast("开通会员后可使用云端同步与分享")
+            return
+        }
         guard spot.id > 0 else {
             app.showToast("该相册尚未同步到云端，请稍后再分享")
             return

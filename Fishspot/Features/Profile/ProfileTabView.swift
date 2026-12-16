@@ -4,6 +4,7 @@ import SwiftUI
 struct ProfileTabView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject private var mgr = UploadManager.shared
+    @ObservedObject private var membership = MembershipStore.shared
 
     @State private var legalDoc: LegalDoc?
     @State private var confirmLogout = false
@@ -20,8 +21,8 @@ struct ProfileTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            // 悬浮胶囊标签栏占住底部，留足滚动余量
-            .padding(.bottom, 112)
+            // 底部标签栏占住底部，留足滚动余量
+            .padding(.bottom, 76)
         }
         .background(Theme.bg.ignoresSafeArea())
         .sheet(item: $legalDoc) { doc in
@@ -78,19 +79,22 @@ struct ProfileTabView: View {
             NavigationLink {
                 MembershipView()
             } label: {
-                rowContent(icon: "crown.fill", title: "成为会员")
+                rowContent(icon: "crown.fill",
+                           title: membership.isMember ? "会员中心" : "成为会员",
+                           badge: membership.isMember ? "已开通" : nil)
             }
             .buttonStyle(.plain)
             divider
-            // 同步队列放在第一项：它是唯一一个「有活要干」的入口，
-            // 有未完成任务时右侧带角标，一眼能看到还有几条没跑完。
-            NavigationLink {
-                ImportQueueView()
-            } label: {
-                rowContent(icon: "arrow.up.arrow.down.circle", title: "同步队列", badge: mgr.badgeText)
+            // 非会员为纯本地模式，不存在同步队列；会员才显示上传/下载任务
+            if membership.isMember {
+                NavigationLink {
+                    ImportQueueView()
+                } label: {
+                    rowContent(icon: "arrow.up.arrow.down.circle", title: "同步队列", badge: mgr.badgeText)
+                }
+                .buttonStyle(.plain)
+                divider
             }
-            .buttonStyle(.plain)
-            divider
             NavigationLink {
                 LocalCacheView()
             } label: {

@@ -171,6 +171,40 @@ enum OriginalStore {
         }
     }
 
+    private static func normalizedExt(_ raw: String, fallback: String) -> String {
+        let e = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !e.isEmpty, e.count <= 6, e.allSatisfy({ $0.isLetter || $0.isNumber }) else {
+            return fallback
+        }
+        return e
+    }
+
+    /// 非会员本地素材：导入/拍照得到的原片直接搬进档案（不做二次编码）。
+    /// 文件按 `<mediaUuid>.<ext>` 命名，之后预览、编辑、删除都只在本机完成。
+    @discardableResult
+    static func adoptLocal(source: URL, mediaUuid: String, ext: String, isVideo: Bool) -> URL? {
+        guard fm.fileExists(atPath: source.path),
+              let key = cacheKey(mediaUuid: mediaUuid) else { return nil }
+        let fallback = isVideo ? "mp4" : "jpg"
+        let e = normalizedExt(ext, fallback: fallback)
+        let dst = dir.appendingPathComponent("\(key).\(e)")
+        do {
+            if let existing = fileURL(cacheKey: key), existing.path != dst.path {
+                try? fm.removeItem(at: existing)
+            }
+            try? fm.removeItem(at: dst)
+            do {
+                try fm.moveItem(at: source, to: dst)
+            } catch {
+                try fm.copyItem(at: source, to: dst)
+                try? fm.removeItem(at: source)
+            }
+            return dst
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - 清理
 
     static func remove(cacheKey key: String) {
@@ -183,9 +217,12 @@ enum OriginalStore {
         try? fm.removeItem(at: url)
     }
 
-    static func clearAll() {
+    /// 清空原图档案；`preserving` 里的 media uuid 是非会员本地素材，必须保留
+    static func clearAll(preserving keys: Set<String> = []) {
         guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
         for name in names {
+            let stem = (name as NSString).deletingPathExtension
+            if keys.contains(stem) { continue }
             try? fm.removeItem(at: dir.appendingPathComponent(name))
         }
     }

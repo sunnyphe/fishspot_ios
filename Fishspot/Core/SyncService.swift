@@ -18,6 +18,8 @@ struct SyncSpot: Codable, Equatable {
     /// 相册类型：nil/空 = 普通钓点，"nogps" = 「无定位照片/视频」。
     /// 必须可选：老快照文件里没有这个键，非可选会让整份缓存解码失败。
     var kind: String? = nil
+    /// 非会员本地创建的钓点：只保存在本机，不上云也不同步
+    var local: Bool? = nil
 
     var isNoGps: Bool { (kind ?? "") == SpotRules.noGpsKind }
 }
@@ -46,6 +48,8 @@ struct SyncMedia: Codable, Equatable {
     var isDeleted: Bool = false
     var updatedTs: Int = 0
     var rev: Int = 0
+    /// 非会员本地素材：原片在本机 OriginalStore，不走上传、不参与云端删除
+    var local: Bool? = nil
 }
 
 /// 本地待同步变更（outbox）。payload 存 JSON 字符串，字段按需携带。
@@ -158,6 +162,8 @@ final class SyncService {
     static let shared = SyncService()
 
     private(set) var spots: [Spot] = []
+    /// 非会员模式：只在本地管理，不拉取也不推送云端
+    private(set) var localOnly = false
     private var snapshot = SyncSnapshot()
     private var outbox: [OutboxOp] = []
     private var accountId: Int?
@@ -169,6 +175,37 @@ final class SyncService {
     var conflictCount: Int { outbox.filter { $0.status == .conflict }.count }
 
     private let fm = FileManager.default
+    /// 非会员本地素材的 uuid 集合（清理缓存时必须保留）
+    var localMediaUuids: Set<String> {
+        Set(snapshot.media.filter { !$0.isDeleted && SyncService.isLocalMedia($0) }.map { $0.uuid })
+    }
+
+    static func isLocalMedia(_ m: SyncMedia) -> Bool {
+        (m.local ?? false) || m.playStatus == "local"
+    }
+
+    /// 关闭/开启非会员本地模式；返回是否发生变化
+    @discardableResult
+    func setLocalOnly(_ on: Bool) -> Bool {
+        guard localOnly != on else { return false }
+        localOnly = on
+        if !on {
+            // 刚刚开通会员：后台补一次云端同步
+            Task { [weak self] in
+                guard let self else { return }
+                await self.refreshRules()
+                await self.syncNow()
+                await self.backfillProvisionalNames()
+                self.onSpotsChanged?()
+            }
+        }
+        return true
+    }
+
+    private func syncProtectedMedia() {
+        LocalPreview.setProtectedMedia(localMediaUuids)
+    }
+
     private var root: URL {
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory
@@ -189,6 +226,7 @@ final class SyncService {
             snapshot = SyncSnapshot()
             outbox = []
             loaded = false
+            LocalPreview.setProtectedMedia([])
             return
         }
         if !loaded || lastAccountId != acc {
@@ -197,6 +235,11 @@ final class SyncService {
             loaded = true
         }
         spots = derive()
+        syncProtectedMedia()
+        if localOnly {
+            // 非会员：只用本机数据，不请求云端（含逆地理补名）
+            return
+        }
         await refreshRules()
         await syncNow()
         await backfillProvisionalNames()
@@ -290,6 +333,14 @@ final class SyncService {
     /// 都拿不到才退回「日期 钓点」，那与服务端逆地理失败时的兜底完全一致。
     func resolveSpot(lat: Double, lng: Double, shotAt: Date?) async -> String {
         if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
+        // 非会员纯本地模式不请求云端：只用本地地名缓存，没有就按日期兜底
+        if localOnly {
+            if let info = PlaceResolver.cached(lat: lat, lng: lng) {
+                return createSpot(named: info.name, place: info.place, lat: lat, lng: lng)
+            }
+            return createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
+                              lat: lat, lng: lng)
+        }
         if let info = await PlaceResolver.fetch(lat: lat, lng: lng) {
             return createSpot(named: info.name, place: info.place, lat: lat, lng: lng)
         }
@@ -350,7 +401,8 @@ final class SyncService {
                          note: String = "") -> String {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, place: place,
-                            note: note, updatedTs: nowMs())
+                            note: note, updatedTs: nowMs(),
+                            local: localOnly ? true : nil)
         snapshot.spots.append(spot)
         enqueue(entity: "spot", op: "create", uuid: uuid,
                 fields: ["name": name, "lat": lat, "lng": lng, "place": place, "note": note])
@@ -375,6 +427,7 @@ final class SyncService {
             snapshot.spots[i].isDeleted = false
             snapshot.spots[i].updatedTs = nowMs()
             snapshot.spots[i].kind = SpotRules.noGpsKind
+            if localOnly { snapshot.spots[i].local = true }
             enqueue(entity: "spot", op: "create", uuid: uuid,
                     fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
                              "place": "", "note": ""])
@@ -382,7 +435,8 @@ final class SyncService {
             snapshot.spots.append(SyncSpot(uuid: uuid, name: SpotRules.noGpsName,
                                            lat: nil, lng: nil, place: "",
                                            note: "", updatedTs: nowMs(),
-                                           kind: SpotRules.noGpsKind))
+                                           kind: SpotRules.noGpsKind,
+                                           local: localOnly ? true : nil))
             // 不能带 lat/lng：带了就成了一个真实钓点，会跑到地图上去
             enqueue(entity: "spot", op: "create", uuid: uuid,
                     fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
@@ -439,7 +493,60 @@ final class SyncService {
         if let v = fields["lat"] as? Double { snapshot.media[i].lat = v }
         if let v = fields["lng"] as? Double { snapshot.media[i].lng = v }
         snapshot.media[i].updatedTs = nowMs()
+        let isLocalMedia = (snapshot.media[i].local ?? false) || snapshot.media[i].playStatus == "local"
         enqueue(entity: "media", op: "update", uuid: uuid, fields: fields)
+        // 本地素材不走服务端；改坐标后同步更新所在钓点的位置，
+        // 单素材时落到新针位置，多素材时取平均，避免钓点标记留在旧位置
+        if isLocalMedia, let si = snapshot.spots.firstIndex(where: { $0.uuid == snapshot.media[i].spotUuid }) {
+            let peers = snapshot.media.filter {
+                $0.spotUuid == snapshot.spots[si].uuid && !$0.isDeleted && $0.lat != nil && $0.lng != nil
+            }
+            if let lat = snapshot.media[i].lat, let lng = snapshot.media[i].lng {
+                if peers.count <= 1 {
+                    snapshot.spots[si].lat = lat
+                    snapshot.spots[si].lng = lng
+                } else {
+                    let sumLat = peers.reduce(0.0) { $0 + ($1.lat ?? 0) }
+                    let sumLng = peers.reduce(0.0) { $0 + ($1.lng ?? 0) }
+                    snapshot.spots[si].lat = sumLat / Double(peers.count)
+                    snapshot.spots[si].lng = sumLng / Double(peers.count)
+                }
+                snapshot.spots[si].updatedTs = nowMs()
+            }
+        }
+        persist()
+        spots = derive()
+        return spots
+    }
+
+    /// 非会员本地素材入库：直接写进本地快照（playStatus=local），
+    /// derive 后与云端素材一样走 MediaItem 渲染、编辑、删除。
+    @discardableResult
+    func addLocalMedia(spotUuid: String, mediaUuid: String, kind: String, title: String,
+                       shotAt: Date?, lat: Double?, lng: Double?) -> [Spot] {
+        guard !spotUuid.isEmpty, !mediaUuid.isEmpty else { return spots }
+        let stamp = shotAt.map { SyncService.stampText($0) }
+        let plain = SyncService.plainTitle(title, fallback: stamp ?? SyncService.stampText(Date()))
+        if let i = snapshot.media.firstIndex(where: { $0.uuid == mediaUuid }) {
+            snapshot.media[i].isDeleted = false
+            snapshot.media[i].spotUuid = spotUuid
+            snapshot.media[i].kind = kind
+            snapshot.media[i].title = plain
+            snapshot.media[i].shotAt = stamp
+            snapshot.media[i].lat = lat
+            snapshot.media[i].lng = lng
+            snapshot.media[i].updatedTs = nowMs()
+            snapshot.media[i].playStatus = "local"
+            snapshot.media[i].local = true
+        } else {
+            snapshot.media.append(SyncMedia(
+                uuid: mediaUuid, spotUuid: spotUuid, kind: kind, title: plain,
+                shotAt: stamp, lat: lat, lng: lng, playStatus: "local",
+                updatedTs: nowMs(), local: true))
+        }
+        if let si = snapshot.spots.firstIndex(where: { $0.uuid == spotUuid }) {
+            snapshot.spots[si].updatedTs = nowMs()
+        }
         persist()
         spots = derive()
         return spots
@@ -465,7 +572,7 @@ final class SyncService {
     // MARK: - 同步
 
     func syncNow() async {
-        guard let _ = accountId else { return }
+        guard let _ = accountId, !localOnly else { return }
         await pushPending()
         await pullChanges()
         pruneOutbox()
@@ -522,9 +629,18 @@ final class SyncService {
         }
         do {
             if snapshot.cursor == 0 {
+                // 非会员本地数据（本地钓点/素材）不能被整份对账冲掉：先记下来，覆盖后再拼回去
+                let keepSpots = snapshot.spots.filter { !$0.isDeleted && ($0.local ?? false) }
+                let keepMedia = snapshot.media.filter { !$0.isDeleted && SyncService.isLocalMedia($0) }
                 let boot: SyncBootstrapResp = try await APIClient.shared.get("/api/sync/bootstrap")
                 snapshot.spots = boot.spots
                 snapshot.media = boot.media
+                for s in keepSpots where !snapshot.spots.contains(where: { $0.uuid == s.uuid }) {
+                    snapshot.spots.append(s)
+                }
+                for m in keepMedia where !snapshot.media.contains(where: { $0.uuid == m.uuid }) {
+                    snapshot.media.append(m)
+                }
                 snapshot.cursor = boot.cursor
                 snapshot.lastFullSync = nowMs()
             } else {
@@ -629,9 +745,16 @@ final class SyncService {
             // 一条素材的排序权重：拍摄时间倒序，同一时间按「新的在前」
             var rows: [(item: MediaItem, shotAt: String, weight: Int)] = []
             for m in serverMedia {
-                let note = UploadManager.shared.localNote(forMedia: m.uuid)
+                let isLocal = SyncService.isLocalMedia(m)
+                let note = isLocal ? nil : UploadManager.shared.localNote(forMedia: m.uuid)
                 // 封面优先用本机那份（刚由这台手机上传的素材）：不闪、也不用等网络
                 let poster = LocalPreview.existingPoster(mediaUuid: m.uuid)
+                let localPath: String?
+                if isLocal {
+                    localPath = OriginalStore.fileURL(cacheKey: m.uuid)?.path
+                } else {
+                    localPath = UploadManager.shared.localFileURL(forMedia: m.uuid)?.path
+                }
                 let item = MediaItem(
                     id: m.id, spot_id: m.spotId, kind: m.kind,
                     title: m.title.isEmpty ? nil : m.title,
@@ -644,7 +767,7 @@ final class SyncService {
                     view_key: m.viewKey.isEmpty ? nil : m.viewKey,
                     play_key: m.playKey.isEmpty ? nil : m.playKey,
                     uuid: m.uuid, updatedTs: m.updatedTs, is_deleted: 0,
-                    localPath: UploadManager.shared.localFileURL(forMedia: m.uuid)?.path,
+                    localPath: localPath,
                     localPoster: poster,
                     localNote: note?.text, localProgress: note?.progress)
                 rows.append((item, m.shotAt ?? "", m.id))
@@ -732,6 +855,8 @@ final class SyncService {
     // MARK: - 落盘
 
     private func enqueue(entity: String, op: String, uuid: String, fields: [String: Any]) {
+        // 非会员本地模式：所有改动只落本机，不产生云端待同步操作
+        guard !localOnly else { return }
         let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data("{}".utf8)
         outbox.append(OutboxOp(entity: entity, op: op, uuid: uuid,
                                payload: String(data: data, encoding: .utf8) ?? "{}",
@@ -749,6 +874,7 @@ final class SyncService {
     }
 
     private func persist() {
+        syncProtectedMedia()
         guard let acc = lastAccountId ?? accountId else { return }
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         let enc = JSONEncoder()

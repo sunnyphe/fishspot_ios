@@ -126,9 +126,12 @@ final class UploadManager: ObservableObject {
 
     // MARK: - 入队
 
-    /// 把选中的素材变成持久化任务，并立即开始上传
+    /// 把选中的素材变成持久化任务，并立即开始上传（非会员则直接本地入库）
     @discardableResult
     func enqueue(_ picks: [PickedMedia], species: String, note: String) -> [String] {
+        if SyncService.shared.localOnly {
+            return enqueueLocal(picks)
+        }
         guard let acc = accountId else { return [] }
         var ids: [String] = []
         for pick in picks {
@@ -142,8 +145,10 @@ final class UploadManager: ObservableObject {
                 species: species, note: note, accountId: acc,
                 // 导入时已经按 GPS 在本地归好类；没定位的就留空，交给服务端按坐标处理
                 spotUuid: pick.spotUuid, shotAt: pick.shotAt,
+                mediaUuid: pick.mediaUuid ?? "",
                 // 用户确认过「照样导入」：服务端才允许收这条没坐标的素材
-                allowNoGps: pick.noGps
+                allowNoGps: pick.noGps,
+                sourceAssetId: pick.sourceAssetId
             )
 
             if !Self.allowedExts.contains(ext) {
@@ -181,6 +186,55 @@ final class UploadManager: ObservableObject {
         persist()
         notifyLocalChange()
         start()
+        return ids
+    }
+
+    /// 非会员本地导入：原片直接搬进 OriginalStore，素材写进本地快照，
+    /// 不创建上传任务、不请求服务器。钓点由调用方提前 resolve/建好。
+    private func enqueueLocal(_ picks: [PickedMedia]) -> [String] {
+        var ids: [String] = []
+        var added: [(mediaUuid: String, url: URL, isVideo: Bool)] = []
+        for var pick in picks {
+            pick.ensureMediaUuid()
+            guard let mediaUuid = pick.mediaUuid else { continue }
+            let ext = pick.ext.lowercased()
+            let isVideo = pick.isVideo || Self.videoExts.contains(ext)
+            let limit = (isVideo ? 500 : 50) * 1024 * 1024
+            guard Self.allowedExts.contains(ext), pick.size > 0, pick.size <= limit,
+                  let spotUuid = pick.spotUuid, !spotUuid.isEmpty else {
+                try? FileManager.default.removeItem(at: pick.url)
+                continue
+            }
+            guard let stored = OriginalStore.adoptLocal(source: pick.url, mediaUuid: mediaUuid,
+                                                        ext: ext, isVideo: isVideo) else {
+                try? FileManager.default.removeItem(at: pick.url)
+                continue
+            }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: stored.path)
+            let finalSize = (attrs?[.size] as? NSNumber)?.intValue ?? pick.size
+            guard finalSize > 0 else {
+                try? FileManager.default.removeItem(at: stored)
+                continue
+            }
+            _ = SyncService.shared.addLocalMedia(
+                spotUuid: spotUuid, mediaUuid: mediaUuid,
+                kind: isVideo ? "video" : "photo", title: pick.displayName,
+                shotAt: pick.shotAt, lat: pick.lat, lng: pick.lng)
+            added.append((mediaUuid, stored, isVideo))
+            ids.append(UUID().uuidString)
+        }
+        if !added.isEmpty {
+            // 先把素材挂进相册（立即可见），封面在后台生成后补一次刷新
+            notifyLocalChange()
+            for item in added {
+                Task { [weak self] in
+                    guard await LocalPreview.makePoster(mediaUuid: item.mediaUuid,
+                                                        fileURL: item.url,
+                                                        isVideo: item.isVideo) != nil else { return }
+                    self?.notifyLocalChange()
+                }
+            }
+        }
         return ids
     }
 
@@ -303,6 +357,11 @@ final class UploadManager: ObservableObject {
     // MARK: - 队列
 
     private func start() {
+        // 非会员不往云端传任何素材
+        guard !SyncService.shared.localOnly else {
+            running = false
+            return
+        }
         guard accountId != nil, worker == nil else { return }
         guard tasks.contains(where: { $0.isPending }) else {
             running = false

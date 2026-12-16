@@ -183,6 +183,21 @@ enum LocalPreview {
 
     private static let lock = NSLock()
     private static var inFlight: Set<String> = []
+    /// 非会员本地素材的 uuid：它们的封面/原片只在本机，清理缓存时不能删
+    private static var protectedPosters: Set<String> = []
+
+    static func setProtectedMedia(_ uuids: Set<String>) {
+        lock.lock()
+        protectedPosters = uuids
+        lock.unlock()
+    }
+
+    private static func currentProtected() -> Set<String> {
+        lock.lock()
+        let s = protectedPosters
+        lock.unlock()
+        return s
+    }
 
     /// 下载某条视频的 720p 版本到本地；已有或正在下就返回 nil（拿到 1 的调用方负责后续）。
     /// `title` 只用于「同步队列」里那条下载记录的名字。
@@ -261,12 +276,17 @@ enum LocalPreview {
         return u
     }
 
-    static func clearAll() {
+    static func clearAll(preserving mediaUuids: Set<String> = []) {
         let fm = FileManager.default
+        let keep = mediaUuids.union(currentProtected())
         guard let items = try? fm.contentsOfDirectory(at: cacheDir,
                                                      includingPropertiesForKeys: nil,
                                                      options: [.skipsHiddenFiles]) else { return }
-        for url in items { try? fm.removeItem(at: url) }
+        for url in items {
+            let stem = (url.lastPathComponent as NSString).deletingPathExtension
+            if keep.contains(stem) { continue }
+            try? fm.removeItem(at: url)
+        }
     }
 
     // MARK: - 空间回收
@@ -288,9 +308,12 @@ enum LocalPreview {
             files.append((url, size, v.contentModificationDate ?? .distantPast))
         }
         guard total > quotaBytes else { return }
+        let keep = currentProtected()
 
         for f in files.sorted(by: { $0.used < $1.used }) {
             if total <= quotaBytes { break }
+            let stem = (f.url.lastPathComponent as NSString).deletingPathExtension
+            if keep.contains(stem) { continue }
             try? fm.removeItem(at: f.url)
             total -= f.size
         }

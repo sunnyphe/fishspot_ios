@@ -78,16 +78,29 @@ enum MediaPositionSave {
                     app: AppState) async -> (message: String, ok: Bool) {
         let target: [String: Double] = ["lat": pin.latitude, "lng": pin.longitude]
 
+        let service = SyncService.shared
+        let localOnly = service.localOnly
+
+        // 非会员纯本地素材：没有服务端记录，直接改本地快照即可
+        if localOnly {
+            guard let uuid = media.uuid, !uuid.isEmpty, service.hasMedia(uuid: uuid) else {
+                return ("这条素材不存在或已被删除", false)
+            }
+            _ = service.localUpdateMedia(uuid: uuid, fields: target)
+            app.applySyncResult()
+            return ("位置已保存", true)
+        }
+
         // 还在上传队列里的素材：服务端没有这条记录，PATCH /api/media/0 只会失败。
         // 直接说明原因，别让用户以为保存成功了（本地队列也不存坐标，改了也没用）
         guard !media.isLocalOnly, media.id != 0,
               let uuid = media.uuid, !uuid.isEmpty,
-              SyncService.shared.hasMedia(uuid: uuid) else {
+              service.hasMedia(uuid: uuid) else {
             return ("素材还在上传，传完才能调整坐标", false)
         }
 
         // 断网也不丢：先写本地队列，界面立刻按新坐标算距离
-        _ = SyncService.shared.localUpdateMedia(uuid: uuid, fields: target)
+        _ = service.localUpdateMedia(uuid: uuid, fields: target)
         app.applySyncResult()
 
         do {

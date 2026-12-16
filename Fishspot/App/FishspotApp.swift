@@ -6,13 +6,14 @@ struct FishspotApp: App {
     @StateObject private var app = AppState()
 
     init() {
-        // 顶部标题栏（方案 3）：暖色半透明毛玻璃
+        // 顶部标题栏（方案 1「暖橙经典」）：白底 + 底部细线
         let appearance = UINavigationBarAppearance()
-        appearance.configureWithTransparentBackground()
-        appearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterialLight)
-        appearance.backgroundColor = UIColor(Theme.bg).withAlphaComponent(0.72)
-        appearance.shadowColor = .clear
-        appearance.titleTextAttributes = [.foregroundColor: UIColor(Theme.ink)]
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = .white
+        appearance.shadowColor = UIColor(Theme.line)
+        appearance.titleTextAttributes = [
+            .foregroundColor: UIColor(Theme.ink),
+        ]
         UINavigationBar.appearance().standardAppearance = appearance
         UINavigationBar.appearance().scrollEdgeAppearance = appearance
         UINavigationBar.appearance().compactAppearance = appearance
@@ -79,6 +80,9 @@ struct RootView: View {
             switch phase {
             case .active:
                 DebugLog.info("App 回到前台")
+                Task { @MainActor in
+                    await MembershipStore.shared.refreshEntitlements()
+                }
                 UploadManager.shared.resumeFromBackground()
             case .background:
                 DebugLog.info("App 进入后台")

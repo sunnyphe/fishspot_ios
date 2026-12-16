@@ -3,7 +3,7 @@ import SwiftUI
 /// 「我的 → 成为会员」：非会员与会员权益对比 + 月付 / 年付订阅
 @MainActor
 struct MembershipView: View {
-    @StateObject private var store = MembershipStore()
+    @ObservedObject private var store = MembershipStore.shared
 
     private let monthlyFallback = "¥4.99 / 月"
     private let yearlyFallback = "¥49.99 / 年"
@@ -33,7 +33,7 @@ struct MembershipView: View {
                 .buttonStyle(.plain)
                 .disabled(store.purchasing)
 
-                Text("订阅会自动续期，可在 App Store 的账户设置中随时取消。当前为未签名测试包时无法完成真实扣款，正式上架并配置 App Store 商品后即可订阅。")
+                Text("非会员的相册与素材只保存在本机，不会上传云端，卸载 App 会一并清除。订阅会自动续期，可在 App Store 的账户设置中随时取消。当前为未签名测试包时无法完成真实扣款，正式上架并配置 App Store 商品后即可订阅。")
                     .font(.system(size: 11.5))
                     .foregroundColor(Theme.ink2.opacity(0.8))
                     .lineSpacing(3)
@@ -67,7 +67,7 @@ struct MembershipView: View {
                 Text(store.isMember ? "小包钓点会员" : "成为小包钓点会员")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
-                Text(store.isMember ? "会员权益已生效，尽情记录每一个钓点。" : "解锁更大的钓点相册与素材空间，安心保存每次出钓。")
+                Text(store.isMember ? "会员权益已生效：相册自动云端同步，可查看历史卫星影像。" : "非会员也可在本机不限量管理相册与素材；开通会员解锁云端同步与历史卫星影像。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.white.opacity(0.9))
                     .lineSpacing(2)
@@ -113,9 +113,13 @@ struct MembershipView: View {
             .padding(.vertical, 8)
             .background(Theme.bg)
 
-            compareRow(title: "相册（钓点）数量", free: "100 个以下", pro: "不限")
+            compareRow(title: "相册与素材数量", free: "不限", pro: "不限")
             Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 14)
-            compareRow(title: "素材上传数量", free: "500 个以下", pro: "不限")
+            compareRow(title: "本地素材管理", free: "支持", pro: "支持")
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 14)
+            compareRow(title: "云端同步（多设备）", free: "不支持", pro: "支持")
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 14)
+            compareRow(title: "历史卫星影像", free: "不支持", pro: "支持")
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

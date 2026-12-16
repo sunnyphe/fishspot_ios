@@ -40,6 +40,8 @@ struct UploadTask: Identifiable, Codable, Equatable {
     /// 允许服务端接收没有坐标的素材（用户在导入页确认过「照样导入」）。
     /// 同样必须是可选：老清单没有这个键。
     var allowNoGps: Bool?
+    /// 来源系统相册资源的唯一编号（重新导入时识别「已有」用）
+    var sourceAssetId: String?
     var accountId: Int
     /// 服务端会话 id；为空表示还没 init
     var uploadId: String?
@@ -74,7 +76,7 @@ struct UploadTask: Identifiable, Codable, Equatable {
                      size: Int, mime: String, isVideo: Bool,
                      species: String, note: String, accountId: Int,
                      spotUuid: String? = nil, shotAt: Date? = nil, mediaUuid: String = "",
-                     allowNoGps: Bool = false) -> UploadTask {
+                     allowNoGps: Bool = false, sourceAssetId: String? = nil) -> UploadTask {
         let now = Date()
         return UploadTask(
             id: id, name: name, displayName: displayName, ext: ext, size: size,
@@ -84,6 +86,7 @@ struct UploadTask: Identifiable, Codable, Equatable {
                 ? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
                 : mediaUuid,
             allowNoGps: allowNoGps,
+            sourceAssetId: sourceAssetId,
             accountId: accountId, uploadId: nil, chunkSize: 0, totalChunks: 0,
             received: [], status: .queued, progress: 0, message: "", spotName: "",
             attempts: 0, createdAt: now, updatedAt: now

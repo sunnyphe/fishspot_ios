@@ -1,21 +1,21 @@
 import Photos
-import PhotosUI
 import SwiftUI
+import UIKit
 
 /// 导入页。
 ///
-/// 这一页只做一件事：把相册里选中的素材读出来、认出坐标、归到钓点。
-/// 真正的字节传输交给 `UploadManager` 在后台跑，进度到「我的 → 同步队列」看。
-/// 之所以这么分：用户勾完照片最关心的是「它认得准不准、归到哪个相册」，
-/// 而不是某一条传了百分之几——把字节百分比摆在最显眼的位置只会制造焦虑。
+/// 自定义相册选择器（4 列网格、滑动多选、点开预览），App 里已有的素材按唯一编号识别后
+/// 直接显示为已勾选且不可再次导入；选完后读取坐标、归到钓点，交给 UploadManager 处理。
 @MainActor
 struct UploadSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var mgr = UploadManager.shared
 
-    @State private var selection: [PhotosPickerItem] = []
+    @StateObject private var picker = PhotoPickerModel()
     @State private var importing = false
+    @State private var showResult = false
+    @State private var previewing: PHAsset?
     /// 本次导入的清单：只反映「读坐标 → 归类到钓点」，处理完就自动消失
     @State private var rows: [ImportRow] = []
 
@@ -27,25 +27,27 @@ struct UploadSheet: View {
     @State private var prompt: ImportPrompt?
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    picker
-                    if !rows.isEmpty { importList }
-                    queueHint
-                }
-                .padding(16)
+        ZStack {
+            VStack(spacing: 0) {
+                header
+                Rectangle().fill(Theme.line).frame(height: 0.7)
+                content
             }
             .background(Theme.bg.ignoresSafeArea())
-            .navigationTitle("导入素材")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("关闭") { dismiss() }
-                        .foregroundColor(Theme.primary)
+
+            if showResult && prompt == nil {
+                resultOverlay
+            }
+
+            if let asset = previewing {
+                PhotoAssetPreview(asset: asset, model: picker) {
+                    previewing = nil
                 }
+                .transition(.opacity)
+                .zIndex(5)
             }
         }
+        .animation(.easeOut(duration: 0.16), value: previewing?.localIdentifier)
         .overlay {
             if let prompt {
                 ImportPromptCard(
@@ -54,98 +56,178 @@ struct UploadSheet: View {
                     onSecondary: { resolve(prompt == .allNoGps ? .cancel : .importWithGpsOnly) },
                     onPrimary: { resolve(.importAll) }
                 )
+                .zIndex(10)
             }
         }
-        .onChange(of: selection) { newValue in
-            Task { await importSelection(newValue) }
-        }
         .onAppear {
+            picker.refreshExisting(spots: app.spots, tasks: mgr.tasks)
+            picker.start()
             // 还有没传完的（比如刚才在后台被系统掐断），打开页面就接着传
             if !mgr.pending.isEmpty { mgr.retryAll() }
         }
-    }
-
-    // MARK: - 上半部分
-
-    private var picker: some View {
-        PhotosPicker(
-            selection: $selection,
-            maxSelectionCount: 20,
-            matching: .any(of: [.images, .videos]),
-            photoLibrary: .shared()
-        ) {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 16))
-                Text(importing ? "正在读取素材…" : "选择照片或视频")
-                    .font(.system(size: 14, weight: .medium))
-            }
-            .foregroundColor(Theme.primaryDark)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background(Theme.chipBg)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Theme.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-            )
+        .onChange(of: mgr.tasks) { _ in
+            picker.refreshExisting(spots: app.spots, tasks: mgr.tasks)
         }
-        .disabled(importing || prompt != nil)
     }
 
-    /// 选完立刻出现的清单：一行一条，只讲「坐标认没认出、归到了哪个钓点」
-    private var importList: some View {
-        VStack(spacing: 0) {
-            ForEach(rows) { row in
-                ImportRowView(row: row)
-                if row.id != rows.last?.id {
-                    Divider().overlay(Theme.line)
+    // MARK: - 顶栏
+
+    private var header: some View {
+        ZStack {
+            Text("选择照片或视频")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(Theme.ink)
+
+            HStack {
+                Button("取消") {
+                    picker.clearSelection()
+                    dismiss()
                 }
+                .font(.system(size: 15))
+                .foregroundColor(Theme.ink2)
+                .buttonStyle(.plain)
+                .disabled(importing)
+
+                Spacer()
+
+                Button {
+                    Task { await importSelectedAssets() }
+                } label: {
+                    Text(picker.selectedCount > 0 ? "完成(\(picker.selectedCount))" : "完成")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(picker.selectedCount > 0 ? Theme.primary : Theme.ink2.opacity(0.45))
+                }
+                .buttonStyle(.plain)
+                .disabled(picker.selectedCount == 0 || importing)
             }
         }
+        .padding(.horizontal, 14)
+        .frame(height: 50)
         .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     @ViewBuilder
-    private var queueHint: some View {
-        if mgr.pendingCount > 0 {
-            HStack(spacing: 7) {
-                ProgressView().scaleEffect(0.65)
-                Text("\(mgr.pendingCount) 项正在后台上传，进度见「我的 → 同步队列」")
-                    .font(.system(size: 11.5))
+    private var content: some View {
+        if picker.denied {
+            deniedView
+        } else if picker.loading && picker.assets.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在加载相册…")
+                    .font(.system(size: 12.5))
                     .foregroundColor(Theme.ink2)
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if picker.assets.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 32))
+                    .foregroundColor(Theme.ink2.opacity(0.45))
+                Text("相册里还没有照片或视频")
+                    .font(.system(size: 14))
+                    .foregroundColor(Theme.ink2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            PhotoPickerView(model: picker) { asset in
+                previewing = asset
+            }
+        }
+    }
+
+    private var deniedView: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 36))
+                .foregroundColor(Theme.ink2.opacity(0.5))
+            Text("需要访问相册才能选择素材")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(Theme.ink)
+            Text("请在系统设置里允许小包钓点访问照片")
+                .font(.system(size: 12.5))
+                .foregroundColor(Theme.ink2)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text("去设置")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 22)
+                    .frame(height: 38)
+                    .background(Theme.primary)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 处理结果
+
+    private var resultOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.36).ignoresSafeArea()
+            VStack(spacing: 12) {
+                if rows.isEmpty {
+                    ProgressView()
+                        .scaleEffect(1.05)
+                    Text("正在读取素材…")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.ink2)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(rows) { row in
+                                ImportRowView(row: row)
+                                if row.id != rows.last?.id {
+                                    Divider().overlay(Theme.line)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 360)
+                }
+
+                if !importing {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("完成")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(Theme.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 320)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: Color.black.opacity(0.16), radius: 22, y: 10)
+            .padding(.horizontal, 26)
         }
     }
 
     // MARK: - 读取
 
-    private func importSelection(_ picked: [PhotosPickerItem]) async {
-        guard !picked.isEmpty else { return }
+    private func importSelectedAssets() async {
+        let assets = picker.selectedAssets()
+        guard !assets.isEmpty else { return }
+
         importing = true
-        defer {
-            importing = false
-            selection = []
-        }
+        showResult = true
+        previewing = nil
+        rows = assets.map { _ in ImportRow(name: "读取中…") }
 
-        // 读原始文件名要查相册；没授权时会拿不到，静默请求一次，拒绝就用「素材 N」兜底
-        await ensurePhotoAccess()
-
-        // 先把整批列进清单，勾完立刻能看到有哪几条、每条卡在哪一步
-        var rowIds: [UUID] = []
-        for _ in picked {
-            let row = ImportRow(name: "读取中…")
-            rows.append(row)
-            rowIds.append(row.id)
-        }
-
-        // 去重（导入的第一道关）：先只查相册里的原始文件名，不落文件、不读坐标、不建点。
-        // 库里已有的同名素材、队列里还没传完的、本批里重复勾选的，全在这里判掉——
-        // 重复项连 iCloud 原片都不用下载。
+        let existingIndex = ExistingMediaIndex(spots: app.spots, tasks: mgr.tasks)
         let libraryNames = Set(app.spots.flatMap { $0.items }.compactMap { $0.title }
-            .map { Self.plainName($0) })
+            .map { MediaImporter.plainName($0) })
         var seenNames = libraryNames
         var seenSigs = Set(mgr.tasks.filter { !$0.status.isFinished }
             .map { "\($0.size)-\($0.displayName)" })
@@ -153,14 +235,18 @@ struct UploadSheet: View {
         var noGps: [PendingItem] = []
         var duplicates = 0
 
-        for (index, item) in picked.enumerated() {
-            let rid = rowIds[index]
+        for (index, asset) in assets.enumerated() {
+            let rid = rows[index].id
+            if picker.isExisting(asset) || existingIndex.isExisting(assetId: asset.localIdentifier) {
+                duplicates += 1
+                update(rid) { $0.name = "已有素材"; $0.stage = .failed("之前导入过，已跳过") }
+                continue
+            }
             update(rid) { $0.stage = .reading }
 
-            // 原始文件名只读相册元数据，不碰文件本体，所以能放在最前面
-            let resolved = await MediaImporter.originalFilename(of: item)
+            let resolved = await MediaImporter.originalFilename(of: asset)
             if let nm = resolved {
-                let key = Self.plainName(nm)
+                let key = MediaImporter.plainName(nm)
                 if seenNames.contains(key) {
                     duplicates += 1
                     update(rid) { $0.name = nm; $0.stage = .failed("之前导入过，已跳过") }
@@ -169,19 +255,17 @@ struct UploadSheet: View {
                 seenNames.insert(key)
             }
 
-            guard var media = await MediaImporter.load(item, fallbackName: "素材 \(index + 1)",
-                                                       resolvedName: resolved) else {
+            guard var media = await MediaImporter.load(asset: asset,
+                                                       fallbackName: "素材 \(index + 1)") else {
                 update(rid) { $0.name = "第 \(index + 1) 项"; $0.stage = .failed("读不出来，原片可能还在 iCloud") }
                 continue
             }
+            media.ensureMediaUuid()
             update(rid) { $0.name = media.displayName }
 
-            // 第二道：没授权相册时拿不到文件名，只能退回「大小 + 文件名」这个指纹，
-            // 顺便挡住同一条素材被系统拆成两个 item 交上来的情况
             let sig = "\(media.size)-\(media.displayName)"
             if seenSigs.contains(sig) {
                 duplicates += 1
-                // 临时副本没用了，删掉免得白占几百 MB
                 try? FileManager.default.removeItem(at: media.url)
                 update(rid) { $0.stage = .failed("之前导入过，已跳过") }
                 continue
@@ -189,24 +273,27 @@ struct UploadSheet: View {
             seenSigs.insert(sig)
 
             update(rid) { $0.stage = .locating }
-            // 导入即建点：读素材自带 GPS，按服务端同一套规则匹配已有钓点，没有就地新建。
-            // 这一步不等上传完成，所以相册里立刻就能看到这个钓点。
-            if let tag = await GeoReader.read(media.url, isVideo: media.isVideo) {
-                media.shotAt = tag.shotAt
+            var tag = await GeoReader.read(media.url, isVideo: media.isVideo)
+            if tag == nil, let la = media.lat, let ln = media.lng {
+                tag = GeoTag(lat: la, lng: ln, shotAt: media.shotAt ?? asset.creationDate)
+            }
+            if let tag {
+                media.lat = tag.lat
+                media.lng = tag.lng
+                if let s = tag.shotAt { media.shotAt = s }
                 media.spotUuid = await SyncService.shared.resolveSpot(
-                    lat: tag.lat, lng: tag.lng, shotAt: tag.shotAt)
+                    lat: tag.lat, lng: tag.lng, shotAt: media.shotAt)
                 withGps.append(PendingItem(row: rid, media: media))
             } else {
-                // 读不出坐标：先别入队，等用户在弹窗里决定（见 resolve）
                 media.noGps = true
                 noGps.append(PendingItem(row: rid, media: media))
                 update(rid) { $0.stage = .asking }
             }
         }
 
+        importing = false
         pendingDuplicates = duplicates
         if noGps.isEmpty {
-            // 全部都有坐标：正常导入
             commit(withGps: withGps, noGps: [])
         } else {
             pendingWithGps = withGps
@@ -228,6 +315,7 @@ struct UploadSheet: View {
         case .cancel:
             // 叉叉＝放弃导入：勾选的所有素材都不导入（两种提示框口径一致）
             abandon(withGps + noGps, reason: "已取消导入")
+            showResult = true
         case .importWithGpsOnly:
             commit(withGps: withGps, noGps: [])
             abandon(noGps, reason: "没有定位信息，未导入")
@@ -239,24 +327,44 @@ struct UploadSheet: View {
     /// 入队。`noGps` 非空时先把「无定位照片/视频」这个相册准备好，再一并入队。
     private func commit(withGps: [PendingItem], noGps: [PendingItem]) {
         let existedUuids = Set(app.spots.compactMap { $0.uuid })
-        var batch = withGps.map(\.media)
+        let localOnly = SyncService.shared.localOnly
+        var batch: [PickedMedia] = []
+        for item in withGps {
+            var m = item.media
+            m.ensureMediaUuid()
+            if let aid = m.sourceAssetId, let mu = m.mediaUuid {
+                AssetIdentityStore.shared.register(assetId: aid, mediaUuid: mu)
+            }
+            batch.append(m)
+        }
         if !noGps.isEmpty {
             let uuid = SyncService.shared.ensureNoGpsSpot()
             for item in noGps {
                 var m = item.media
                 m.spotUuid = uuid
                 m.noGps = true
+                m.ensureMediaUuid()
+                if let aid = m.sourceAssetId, let mu = m.mediaUuid {
+                    AssetIdentityStore.shared.register(assetId: aid, mediaUuid: mu)
+                }
                 batch.append(m)
             }
         }
 
         guard !batch.isEmpty else {
+            showResult = true
             app.showToast(pendingDuplicates > 0
                           ? "这 \(pendingDuplicates) 项之前导入过，已跳过"
                           : "这些素材没能导入，原因见清单")
             return
         }
 
+        if localOnly {
+            // 非会员纯本地模式：不显示上传队列文案
+            for item in withGps + noGps {
+                update(item.row) { $0.stage = .done("已保存到本机") }
+            }
+        }
         mgr.enqueue(batch, species: "", note: "")
         app.applySyncResult()
 
@@ -277,13 +385,13 @@ struct UploadSheet: View {
         }
 
         // 归类完成。钓点名字要等上面 applySyncResult 之后才查得到，所以放到这里统一回填
-        var finished: [UUID] = []
-        for item in withGps + noGps {
-            let target = item.media.spotUuid
-            let name = target.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name }
-                ?? (item.media.noGps ? SpotRules.noGpsName : "")
-            update(item.row) { $0.stage = .done(name.isEmpty ? "已加入同步队列" : "已归入「\(name)」") }
-            finished.append(item.row)
+        if !localOnly {
+            for item in withGps + noGps {
+                let target = item.media.spotUuid
+                let name = target.flatMap { u in app.spots.first(where: { $0.uuid == u })?.name }
+                    ?? (item.media.noGps ? SpotRules.noGpsName : "")
+                update(item.row) { $0.stage = .done(name.isEmpty ? "已加入同步队列" : "已归入「\(name)」") }
+            }
         }
 
         var tip: String
@@ -295,14 +403,15 @@ struct UploadSheet: View {
         } else {
             tip = "已导入 \(batch.count) 项，归入 \(Set(batch.compactMap { $0.spotUuid }).count) 个钓点"
         }
+        if localOnly { tip = "已保存 \(batch.count) 项到本机" }
         if !noGps.isEmpty { tip += "；\(noGps.count) 项没有定位信息" }
         if pendingDuplicates > 0 { tip += "；跳过 \(pendingDuplicates) 项重复" }
         app.showToast(tip)
 
-        // 处理完的行自动消失，清单退回空白（失败项留着，好让用户看清原因）
+        // 导入完成就收掉选择面板，回到相册
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            rows.removeAll { finished.contains($0.id) }
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            dismiss()
         }
     }
 
@@ -312,20 +421,6 @@ struct UploadSheet: View {
             try? FileManager.default.removeItem(at: item.media.url)
             update(item.row) { $0.stage = .failed(reason) }
         }
-    }
-
-    private func ensurePhotoAccess() async {
-        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined else { return }
-        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-    }
-
-    /// 去重用的名字：去掉扩展名、统一小写。
-    /// 服务端存标题时也剥掉了扩展名（`IMG_4521.MOV` → `IMG_4521`），两边才对得上。
-    private static func plainName(_ name: String) -> String {
-        let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let dot = n.lastIndex(of: "."),
-              n.distance(from: dot, to: n.endIndex) <= 5 else { return n }
-        return String(n[..<dot])
     }
 
     private func update(_ id: UUID, _ body: (inout ImportRow) -> Void) {

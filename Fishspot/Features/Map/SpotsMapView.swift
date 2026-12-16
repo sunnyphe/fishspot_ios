@@ -7,8 +7,6 @@ struct SpotsMapView: View {
     @EnvironmentObject var app: AppState
 
     @State private var selected: Spot?
-    /// 底图类型（标准 / 卫星混合），选择记在本地，下次进来保持
-    @State private var satellite = UserDefaults.standard.bool(forKey: "fs_mapSatellite")
     @State private var listOpen = false
     /// 让地图居中：token 变化才触发，避免每次重绘都重置视野
     @State private var focusCoordinate: CLLocationCoordinate2D?
@@ -41,7 +39,7 @@ struct SpotsMapView: View {
             SpotMapSurface(
                 spots: pinned,
                 selectedKey: selected?.key,
-                mapType: satellite ? .hybrid : .standard,
+                mapType: app.mapMode == .satellite ? .hybrid : .standard,
                 focus: focusCoordinate,
                 focusToken: focusToken,
                 focusSpan: focusSpan,
@@ -56,6 +54,7 @@ struct SpotsMapView: View {
                 adjustRadius: Double(adjust?.mergeMeters ?? 500),
                 adjustFocusToken: adjustFocusToken,
                 savedPin: savedPin,
+                historicalYear: app.mapMode == .historical ? app.historicalYear : nil,
                 onAdjustMove: { c in
                     guard adjust != nil else { return }
                     updateAdjust { $0.pin = c }
@@ -69,12 +68,11 @@ struct SpotsMapView: View {
             .ignoresSafeArea(edges: .bottom)
 
             VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    layerSwitch
+                if app.mapMode == .historical {
+                    historicalPanel
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
 
                 Spacer(minLength: 0)
 
@@ -109,7 +107,7 @@ struct SpotsMapView: View {
                 }
             }
             // 底部悬浮胶囊标签栏高 58 + 上下留白，把地图上的卡片/面板整体抬到它上方
-            .padding(.bottom, 78)
+            .padding(.bottom, 64)
         }
         .alert("定位没打开", isPresented: $showLocationAlert) {
             Button("去设置") {
@@ -204,36 +202,60 @@ struct SpotsMapView: View {
         app.focusSpotKey = nil
     }
 
-    // MARK: - 图层切换
+    // MARK: - 历史影像年份
 
-    private var layerSwitch: some View {
-        HStack(spacing: 2) {
-            layerButton("标准", on: !satellite) { setSatellite(false) }
-            layerButton("卫星", on: satellite) { setSatellite(true) }
+    private var historicalPanel: some View {
+        let years = HistoricalImagery.availableYears
+        let idx = years.firstIndex(of: app.historicalYear) ?? (years.count - 1)
+        return VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "crown.fill")
+                    .font(.system(size: 10))
+                    .foregroundColor(Theme.accent)
+                Text("历史影像 · 湖北")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                Spacer()
+                Text("\(app.historicalYear)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                    .contentTransition(.numericText())
+            }
+
+            if !years.isEmpty {
+                Slider(
+                    value: Binding(
+                        get: { Double(idx) },
+                        set: { raw in
+                            let i = min(max(Int(raw.rounded()), 0), years.count - 1)
+                            app.setHistoricalYear(years[i])
+                        }
+                    ),
+                    in: 0...Double(max(years.count - 1, 1)),
+                    step: 1
+                )
+                .tint(Theme.accent)
+
+                HStack {
+                    Text("\(years.first ?? 0)")
+                    Spacer()
+                    Text("\(years.last ?? 0)")
+                }
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.7))
+            }
+
+            if HistoricalImagery.isPartialCoverage(app.historicalYear) {
+                Text("该年份仅覆盖湖北部分区域，未覆盖处显示为空")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .padding(3)
-        .background(.ultraThinMaterial)
-        .clipShape(Capsule())
-        .shadow(color: Theme.ink.opacity(0.12), radius: 6, x: 0, y: 2)
-    }
-
-    private func layerButton(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: on ? .semibold : .regular))
-                .foregroundColor(on ? .white : Theme.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(on ? Theme.primary : Color.clear)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func setSatellite(_ on: Bool) {
-        guard satellite != on else { return }
-        satellite = on
-        UserDefaults.standard.set(on, forKey: "fs_mapSatellite")
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.62))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - 选中卡片
