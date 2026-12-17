@@ -27,6 +27,9 @@ enum OriginalStore {
 
     private static let fm = FileManager.default
 
+    /// 原图档案目录（供「本地缓存」按账号统计/清理）
+    static var directoryURL: URL { dir }
+
     private static var dir: URL {
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory

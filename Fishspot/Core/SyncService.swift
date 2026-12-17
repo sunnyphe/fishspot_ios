@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 // MARK: - 同步实体（服务端快照的本地形态，以 uuid 为主键）
@@ -158,16 +159,19 @@ private struct SyncPushResp: Codable {
 /// 1. 上行时把服务端回的最终版本直接覆盖本地（LWW 的落地）；
 /// 2. 下行时按 uuid upsert，已删除的标记删除而不是物理丢弃。
 @MainActor
-final class SyncService {
+final class SyncService: ObservableObject {
     static let shared = SyncService()
 
     private(set) var spots: [Spot] = []
+    /// 正在向服务端查询地名的钓点 uuid（名称右下角「查询钓点……」状态）
+    @Published private(set) var namingSpotUuids: Set<String> = []
     /// 非会员模式：只在本地管理，不拉取也不推送云端
     private(set) var localOnly = false
     private var snapshot = SyncSnapshot()
     private var outbox: [OutboxOp] = []
     private var accountId: Int?
     private var loaded = false
+    private var namingTasks: [String: Task<Void, Never>] = [:]
 
     /// 服务端当前游标（网页/其他设备改过就会变）
     var cursor: Int { snapshot.cursor }
@@ -222,6 +226,7 @@ final class SyncService {
     func activate(accountId: Int?) async {
         self.accountId = accountId
         guard let acc = accountId else {
+            cancelNamingLookups()
             spots = []
             snapshot = SyncSnapshot()
             outbox = []
@@ -229,7 +234,9 @@ final class SyncService {
             LocalPreview.setProtectedMedia([])
             return
         }
+        AccountMediaCache.recordAccount(acc)
         if !loaded || lastAccountId != acc {
+            cancelNamingLookups()
             loadFromDisk(accountId: acc)
             lastAccountId = acc
             loaded = true
@@ -237,7 +244,8 @@ final class SyncService {
         spots = derive()
         syncProtectedMedia()
         if localOnly {
-            // 非会员：只用本机数据，不请求云端（含逆地理补名）
+            // 非会员：相册只保存在本机，但钓点命名仍由服务端算法查询
+            await backfillProvisionalNames()
             return
         }
         await refreshRules()
@@ -257,14 +265,22 @@ final class SyncService {
         var changed = false
         for s in snapshot.spots where !s.isDeleted && budget > 0 {
             guard SpotRules.isProvisionalName(s.name), let lat = s.lat, let lng = s.lng else { continue }
+            guard !namingSpotUuids.contains(s.uuid) else { continue }
             budget -= 1
-            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng) else { break }
+            namingSpotUuids.insert(s.uuid)
+            let info = await PlaceResolver.fetch(lat: lat, lng: lng)
+            namingSpotUuids.remove(s.uuid)
+            guard let info else { break }
+            guard let i = snapshot.spots.firstIndex(where: { $0.uuid == s.uuid }),
+                  !snapshot.spots[i].isDeleted,
+                  SpotRules.isProvisionalName(snapshot.spots[i].name) else { continue }
             let alive = snapshot.spots
                 .filter { !$0.isDeleted && $0.uuid != s.uuid }
                 .map { $0.name }
+            let currentPlace = snapshot.spots[i].place ?? ""
             _ = localUpdateSpot(uuid: s.uuid, fields: [
                 "name": SpotRules.uniqueName(info.name, existing: alive),
-                "place": info.place,
+                "place": currentPlace.isEmpty ? info.place : currentPlace,
             ])
             changed = true
         }
@@ -278,6 +294,7 @@ final class SyncService {
 
     /// 退出登录：只清内存，磁盘留着，同账号再登录还能续
     func suspend() {
+        cancelNamingLookups()
         spots = []
         snapshot = SyncSnapshot()
         outbox = []
@@ -285,6 +302,12 @@ final class SyncService {
         lastAccountId = nil
         accountId = nil
         backfillDone = false
+    }
+
+    private func cancelNamingLookups() {
+        for (_, task) in namingTasks { task.cancel() }
+        namingTasks.removeAll()
+        namingSpotUuids.removeAll()
     }
 
     // MARK: - 建点（与服务端同一套规则）
@@ -328,26 +351,14 @@ final class SyncService {
     /// 导入素材时调用：能归入已有钓点就归入，否则在本地立刻建一个并马上上行。
     /// 建点不等上传完成，所以断网时也能「导入即见」。
     ///
-    /// 名字必须是地名（区+街道），与服务端入库时同一套规则：
-    /// 先看本地缓存（同一片水域导过就秒回，断网也有），再问 `/api/geo/reverse`；
-    /// 都拿不到才退回「日期 钓点」，那与服务端逆地理失败时的兜底完全一致。
+    /// 命名规则：本地先按日期生成临时名，然后异步请求服务端算法检索地名并改名；
+    /// 查询期间 `namingSpotUuids` 包含该钓点，界面显示「查询钓点……」。
+    /// 会员与非会员走同一套流程（非会员只是不把数据同步到云端）。
     func resolveSpot(lat: Double, lng: Double, shotAt: Date?) async -> String {
         if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
-        // 非会员纯本地模式不请求云端：只用本地地名缓存，没有就按日期兜底
-        if localOnly {
-            if let info = PlaceResolver.cached(lat: lat, lng: lng) {
-                return createSpot(named: info.name, place: info.place, lat: lat, lng: lng)
-            }
-            return createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
-                              lat: lat, lng: lng)
-        }
-        if let info = await PlaceResolver.fetch(lat: lat, lng: lng) {
-            return createSpot(named: info.name, place: info.place, lat: lat, lng: lng)
-        }
         let uuid = createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
                               lat: lat, lng: lng)
-        // 这一刻问不到地名（断网 / 逆地理超时）：先按日期兜底，等能问了自动改名
-        refineNameLater(uuid: uuid, lat: lat, lng: lng)
+        startSpotNameLookup(uuid: uuid, lat: lat, lng: lng)
         return uuid
     }
 
@@ -359,38 +370,49 @@ final class SyncService {
                                lat: lat, lng: lng, place: place)
     }
 
-    /// 临时名（日期兜底）的钓点，后来问到了地名就换掉。
-    ///
-    /// 必须带重试：一批素材同时导入时，逆地理可能整批超时并被 `PlaceResolver`
-    /// 拉进冷却，只试一次的话这个名字就永久停在「2026-12-07 钓点」了。
-    private func refineNameLater(uuid: String, lat: Double, lng: Double, attempt: Int = 0) {
-        Task { [weak self] in
+    /// 拍照页等本地建点后调用：只有临时日期名才会去服务端查地名；
+    /// 用户手动改过的名字不动。查询期间在钓点名称右下角显示「查询钓点……」。
+    func startSpotNameLookup(uuid: String, lat: Double, lng: Double) {
+        guard !namingTasks.keys.contains(uuid) else { return }
+        guard let i = snapshot.spots.firstIndex(where: { $0.uuid == uuid }),
+              !snapshot.spots[i].isDeleted,
+              SpotRules.isProvisionalName(snapshot.spots[i].name) else { return }
+        namingSpotUuids.insert(uuid)
+        let task = Task { [weak self] in
             guard let self else { return }
-            if attempt > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 8_000_000_000)
+            defer {
+                self.namingTasks.removeValue(forKey: uuid)
+                self.namingSpotUuids.remove(uuid)
             }
-            // 临时名只能继续试，不能被上一批失败留下的冷却期挡住
-            PlaceResolver.clearCooldown()
-            guard let info = await PlaceResolver.fetch(lat: lat, lng: lng),
-                  !info.name.isEmpty else {
-                if attempt < 3 {
-                    self.refineNameLater(uuid: uuid, lat: lat, lng: lng, attempt: attempt + 1)
+            var info: PlaceInfo?
+            for attempt in 0..<3 {
+                if Task.isCancelled { return }
+                if attempt > 0 {
+                    let delay = UInt64(attempt) * 1_500_000_000
+                    try? await Task.sleep(nanoseconds: delay)
+                    if Task.isCancelled { return }
                 }
-                return
+                if let got = await PlaceResolver.fetch(lat: lat, lng: lng) {
+                    info = got
+                    break
+                }
             }
+            guard let info else { return }
             guard let i = self.snapshot.spots.firstIndex(where: { $0.uuid == uuid }),
                   !self.snapshot.spots[i].isDeleted,
                   SpotRules.isProvisionalName(self.snapshot.spots[i].name) else { return }
             let alive = self.snapshot.spots
                 .filter { !$0.isDeleted && $0.uuid != uuid }
                 .map { $0.name }
+            let currentPlace = self.snapshot.spots[i].place ?? ""
             _ = self.localUpdateSpot(uuid: uuid, fields: [
                 "name": SpotRules.uniqueName(info.name, existing: alive),
-                "place": info.place,
+                "place": currentPlace.isEmpty ? info.place : currentPlace,
             ])
             await self.syncNow()
             self.onSpotsChanged?()
         }
+        namingTasks[uuid] = task
     }
 
     /// 派生结果变化（本地改完、同步回来）时通知界面

@@ -270,10 +270,12 @@ struct SpotsMapView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(spot.name)
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
+                    SpotNameLabel(name: spot.name,
+                                  isQuerying: app.isNamingSpot(spot),
+                                  font: .system(size: 14.5, weight: .bold),
+                                  color: Theme.ink,
+                                  statusColor: Theme.ink2,
+                                  lineLimit: 1)
                     Text("\(spot.count) 项 · \(spot.speciesList.prefix(2).joined(separator: " / "))")
                         .font(.system(size: 11.5))
                         .foregroundColor(Theme.ink2)
@@ -545,10 +547,12 @@ struct SpotsMapView: View {
                                 .font(.system(size: 9))
                                 .foregroundColor(Theme.accent)
                         }
-                        Text(spot.name)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(Theme.ink)
-                            .lineLimit(1)
+                        SpotNameLabel(name: spot.name,
+                                      isQuerying: app.isNamingSpot(spot),
+                                      font: .system(size: 13.5, weight: .semibold),
+                                      color: Theme.ink,
+                                      statusColor: Theme.ink2,
+                                      lineLimit: 1)
                         Text("\(spot.count) 项")
                             .font(.system(size: 9.5))
                             .foregroundColor(Theme.ink2)

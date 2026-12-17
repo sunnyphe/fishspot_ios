@@ -93,6 +93,8 @@ final class AppState: ObservableObject {
         return HistoricalImagery.availableYears.last ?? 2024
     }()
     @Published var justLoggedIn = false
+    /// 正在向服务端查询地名的钓点 uuid（钓点名称右下角显示「查询钓点……」）
+    @Published var namingSpotUuids: Set<String> = []
     /// 是否已开启「面容登录」。开启时把当前 token 另存一份到 Keychain，
     /// 退出登录后仍可用面容 ID 重新进入同一个账号。
     @Published var faceIDEnabled: Bool = UserDefaults.standard.bool(forKey: "fs_faceIDEnabled")
@@ -103,10 +105,16 @@ final class AppState: ObservableObject {
     init() {
         // 会员状态决定本地/云端模式：非会员只在本机使用，不拉取也不上传云端
         SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
-        MembershipStore.shared.$activeProductID
+        MembershipStore.shared.$isMember
             .receive(on: RunLoop.main)
-            .sink { [weak self] productID in
-                self?.applyMembership(productID != nil)
+            .sink { [weak self] member in
+                self?.applyMembership(member)
+            }
+            .store(in: &cancellables)
+        SyncService.shared.$namingSpotUuids
+            .receive(on: RunLoop.main)
+            .sink { [weak self] ids in
+                self?.namingSpotUuids = ids
             }
             .store(in: &cancellables)
         // 上传队列是单例，跑完一批（含被系统掐断后续传完成）时刷新相册
@@ -128,6 +136,12 @@ final class AppState: ObservableObject {
     }
 
     var isMember: Bool { MembershipStore.shared.isMember }
+
+    /// 这个钓点是否正在等待服务端返回地名
+    func isNamingSpot(_ spot: Spot) -> Bool {
+        guard let u = spot.uuid, !u.isEmpty else { return false }
+        return namingSpotUuids.contains(u)
+    }
 
     private func applyMembership(_ member: Bool) {
         let changed = SyncService.shared.setLocalOnly(!member)
@@ -298,6 +312,8 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me")
             account = me
             APIClient.shared.mediaToken = me.mediaToken
+            MembershipStore.shared.setServerMember(me.isMemberAccount)
+            AccountMediaCache.recordAccount(me.id)
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             DebugLog.info("启动：登录态恢复成功 user=\(me.id) mustChangePwd=\(mustChangePwd)")
             // 续期后的 token 同步给面容登录的存档
@@ -356,6 +372,8 @@ final class AppState: ObservableObject {
             token = saved
             account = me
             APIClient.shared.mediaToken = me.mediaToken
+            MembershipStore.shared.setServerMember(me.isMemberAccount)
+            AccountMediaCache.recordAccount(me.id)
             Keychain.save(saved, for: "fs_token")
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             justLoggedIn = true
@@ -386,6 +404,8 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
         account = resp.account
+        MembershipStore.shared.setServerMember(resp.account.isMemberAccount)
+        AccountMediaCache.recordAccount(resp.account.id)
         Keychain.save(resp.token, for: "fs_token")
         if faceIDEnabled { Keychain.save(resp.token, for: "fs_bio_token") }
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
@@ -466,6 +486,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = nil
         token = nil
         account = nil
+        MembershipStore.shared.setServerMember(false)
         mustChangePwd = false
         spots = []
         facets = []

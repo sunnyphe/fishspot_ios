@@ -1158,26 +1158,13 @@ private struct PhotoAddPage: View {
     private func resolvePlace(lat: Double, lng: Double) async {
         guard !geoResolved else { return }
         geoResolved = true
-        let info: PlaceInfo?
-        if SyncService.shared.localOnly {
-            info = PlaceResolver.cached(lat: lat, lng: lng)
-        } else {
-            info = await PlaceResolver.fetch(lat: lat, lng: lng)
-        }
+        // 这里只补位置地址展示；钓点名称等本地生成后再由服务端算法查询改名
+        let info = await PlaceResolver.fetch(lat: lat, lng: lng)
         await MainActor.run {
-            guard info != nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            if let info {
+            if let info, !info.place.isEmpty {
                 place = info.place
-                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    name = info.name
-                }
-            } else {
-                if place.isEmpty {
-                    place = String(format: "%.4f, %.4f", lat, lng)
-                }
-                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    name = SpotRules.fallbackName(capture.shotAt)
-                }
+            } else if place.isEmpty {
+                place = String(format: "%.4f, %.4f", lat, lng)
             }
         }
     }
@@ -1201,13 +1188,17 @@ private struct PhotoAddPage: View {
         let rawName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalPlace = place.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = rawName.isEmpty
-            ? (finalPlace.isEmpty ? SpotRules.fallbackName(capture.shotAt) : finalPlace)
-            : rawName
+        // 用户没手改名称时，本地先用日期临时名建点，再异步查服务端算法改名；
+        // 查询期间钓点名称右下角显示「查询钓点……」。
+        let userNamed = !rawName.isEmpty
+        let baseName = userNamed ? rawName : SpotRules.fallbackName(capture.shotAt)
         let alive = app.spots.map { $0.name }
         let unique = SpotRules.uniqueName(baseName, existing: alive)
         let spotUuid = SyncService.shared.localCreateSpot(name: unique, lat: la, lng: ln,
                                                           place: finalPlace, note: finalNote)
+        if !userNamed {
+            SyncService.shared.startSpotNameLookup(uuid: spotUuid, lat: la, lng: ln)
+        }
 
         let ext = capture.isVideo ? "mov" : "jpg"
         let mime = capture.isVideo ? "video/quicktime" : "image/jpeg"
@@ -1231,7 +1222,11 @@ private struct PhotoAddPage: View {
         if let spot = app.spots.first(where: { $0.uuid == spotUuid }) {
             app.markFreshSpot(spot.key)
         }
-        app.showToast(SyncService.shared.localOnly ? "已保存到本机" : "已添加钓点「\(unique)」")
+        if userNamed {
+            app.showToast(SyncService.shared.localOnly ? "已保存到本机" : "已添加钓点「\(unique)」")
+        } else {
+            app.showToast(SyncService.shared.localOnly ? "已保存到本机，正在查询钓点名称…" : "已添加钓点，正在查询钓点名称…")
+        }
         dismiss()
     }
 }

@@ -16,6 +16,10 @@ final class MembershipStore: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var purchasing = false
     @Published var message = ""
+    /// 当前登录账号在服务端是否拥有会员资格（和本机 StoreKit 订阅取并集）。
+    @Published private(set) var serverMember = false
+    /// 最终会员状态：App Store 订阅或服务端授予，任一有效即为会员。
+    @Published private(set) var isMember = false
 
     private init() {
         Task { [weak self] in
@@ -36,7 +40,15 @@ final class MembershipStore: ObservableObject {
         }
     }
 
-    var isMember: Bool { activeProductID != nil }
+    func setServerMember(_ value: Bool) {
+        guard serverMember != value else { return }
+        serverMember = value
+        recomputeMembership()
+    }
+
+    private func recomputeMembership() {
+        isMember = activeProductID != nil || serverMember
+    }
 
     func product(for id: String) -> Product? {
         products.first { $0.id == id }
@@ -65,6 +77,7 @@ final class MembershipStore: ObservableObject {
             }
         }
         activeProductID = active
+        recomputeMembership()
     }
 
     func purchase(_ id: String) async {

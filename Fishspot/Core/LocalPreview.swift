@@ -21,6 +21,9 @@ enum LocalPreview {
 
     // MARK: - 目录
 
+    /// 兼容预览目录（供「本地缓存」按账号统计/清理）
+    static var cacheDirectoryURL: URL { cacheDir }
+
     private static var cacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -276,9 +279,14 @@ enum LocalPreview {
         return u
     }
 
-    static func clearAll(preserving mediaUuids: Set<String> = []) {
+    static func clearAll(preserving mediaUuids: Set<String> = [],
+                         preservingStems: Set<String> = []) {
         let fm = FileManager.default
-        let keep = mediaUuids.union(currentProtected())
+        var keep = preservingStems.union(currentProtected())
+        for u in mediaUuids {
+            keep.insert(u)
+            keep.insert("v-\(u)")
+        }
         guard let items = try? fm.contentsOfDirectory(at: cacheDir,
                                                      includingPropertiesForKeys: nil,
                                                      options: [.skipsHiddenFiles]) else { return }

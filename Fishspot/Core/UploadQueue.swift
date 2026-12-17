@@ -132,6 +132,9 @@ final class UploadStore {
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
+    /// 队列目录（供「本地缓存」按账号统计/清理）
+    var directoryURL: URL { root }
+
     private func manifestURL(_ accountId: Int) -> URL {
         root.appendingPathComponent("tasks-\(accountId).json")
     }
@@ -207,13 +210,21 @@ final class UploadStore {
         }
     }
 
-    /// 清掉没有被任何任务引用的残留文件（崩溃、手动删除任务后可能留下）
+    /// 清掉没有被任何账号任务引用的残留文件（崩溃、手动删除任务后可能留下）
+    /// 其他账号的队列原片要保留，不能被当前账号的清理误删。
     func vacuum(accountId: Int, keeping tasks: [UploadTask]) {
         lock.sync {
-            let keep = Set(tasks.map { payloadURL($0).lastPathComponent })
             let names = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+            var keep = Set(tasks.map { payloadURL($0).lastPathComponent })
+            let dec = JSONDecoder()
+            for name in names where name.hasPrefix("tasks-") && name.hasSuffix(".json") {
+                guard let data = try? Data(contentsOf: root.appendingPathComponent(name)),
+                      let other = try? dec.decode([UploadTask].self, from: data) else { continue }
+                for t in other { keep.insert("\(t.id).\(t.ext)") }
+            }
             for name in names {
-                guard !name.hasPrefix("tasks-"), !keep.contains(name) else { continue }
+                if name.hasPrefix("tasks-") || name.hasSuffix(".tmp") { continue }
+                if keep.contains(name) { continue }
                 try? fm.removeItem(at: root.appendingPathComponent(name))
             }
         }

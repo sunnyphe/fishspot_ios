@@ -10,13 +10,17 @@ struct LocalCacheView: View {
     @ObservedObject private var uploads = UploadManager.shared
     @ObservedObject private var membership = MembershipStore.shared
 
-    @State private var originals = MediaCacheUsage()
-    @State private var previews = MediaCacheUsage()
+    @State private var breakdown = AccountCacheBreakdown.empty
     @State private var confirmClearOriginals = false
     @State private var confirmClearPreviews = false
+    @State private var confirmClearOther = false
+
+    private var originals: MediaCacheUsage { breakdown.originals }
+    private var previews: MediaCacheUsage { breakdown.previews }
+    private var otherUsage: MediaCacheUsage { breakdown.other }
 
     private var totalBytes: Int64 {
-        originals.bytes + previews.bytes + uploads.pendingBytes
+        originals.bytes + previews.bytes + uploads.pendingBytes + otherUsage.bytes
     }
 
     var body: some View {
@@ -47,6 +51,18 @@ struct LocalCacheView: View {
                 if uploads.pendingCount > 0 || membership.isMember {
                     pendingCard
                 }
+
+                if breakdown.otherAccountCount > 0 && !otherUsage.isEmpty {
+                    usageCard(
+                        icon: "person.2.circle",
+                        title: "其他账号媒体占用",
+                        usage: otherUsage,
+                        actionTitle: "清理",
+                        destructive: true
+                    ) {
+                        confirmClearOther = true
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -57,11 +73,13 @@ struct LocalCacheView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
         .onChange(of: uploads.tasks) { _ in reload() }
+        .onChange(of: app.account?.id) { _ in reload() }
         .confirmationDialog("清理后，已加载的云端原图/原片会从本机删除；下次预览需要重新加载。本机本地素材会保留。",
                             isPresented: $confirmClearOriginals,
                             titleVisibility: .visible) {
             Button("清理原图", role: .destructive) {
-                OriginalStore.clearAll(preserving: SyncService.shared.localMediaUuids)
+                OriginalStore.clearAll(preserving: SyncService.shared.localMediaUuids
+                                       .union(breakdown.otherOriginalStems))
                 reload()
                 app.showToast(SyncService.shared.localOnly
                               ? "已清理缓存，本机本地素材已保留"
@@ -73,12 +91,24 @@ struct LocalCacheView: View {
                             isPresented: $confirmClearPreviews,
                             titleVisibility: .visible) {
             Button("清理兼容预览", role: .destructive) {
-                LocalPreview.clearAll(preserving: SyncService.shared.localMediaUuids)
+                LocalPreview.clearAll(preserving: SyncService.shared.localMediaUuids,
+                                      preservingStems: breakdown.otherPreviewStems)
                 ImageCache.shared.removeAll()
                 reload()
                 app.showToast(SyncService.shared.localOnly
                               ? "已清理缓存，本机本地素材已保留"
                               : "已清理兼容预览")
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("清理后，其他账号保存在本机的原图/原片、兼容预览和待上传原片会被删除。切回该账号时云端素材需要重新加载，本机本地素材将无法恢复。",
+                            isPresented: $confirmClearOther,
+                            titleVisibility: .visible) {
+            Button("清理其他账号媒体", role: .destructive) {
+                AccountMediaCache.clearOtherAccounts(currentAccountId: app.account?.id)
+                ImageCache.shared.removeAll()
+                reload()
+                app.showToast("已清理其他账号媒体")
             }
             Button("取消", role: .cancel) {}
         }
@@ -124,7 +154,9 @@ struct LocalCacheView: View {
             }
 
             if !usage.isEmpty {
-                Text(breakdown(usage))
+                Text(title == "其他账号媒体占用"
+                     ? "\(breakdown.otherAccountCount) 个账号 · \(usageBreakdown(usage))"
+                     : usageBreakdown(usage))
                     .font(.system(size: 11.5))
                     .foregroundColor(Theme.ink2)
             }
@@ -175,11 +207,10 @@ struct LocalCacheView: View {
     // MARK: - 工具
 
     private func reload() {
-        originals = OriginalStore.usage()
-        previews = LocalPreview.usage()
+        breakdown = AccountMediaCache.breakdown(currentAccountId: app.account?.id)
     }
 
-    private func breakdown(_ u: MediaCacheUsage) -> String {
+    private func usageBreakdown(_ u: MediaCacheUsage) -> String {
         var parts: [String] = []
         if u.photos > 0 { parts.append("\(u.photos) 张照片") }
         if u.videos > 0 { parts.append("\(u.videos) 个视频") }

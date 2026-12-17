@@ -564,8 +564,13 @@ struct PhotoPickerView: UIViewRepresentable {
 
         private var dragging = false
         private var dragSelect = true
-        private var visited = Set<String>()
-        private var lastPoint: CGPoint = .zero
+        /// 矩形选择的锚点（起点格子下标）、按下前的已选集合与当前矩形内的素材
+        private var dragAnchorIndex: Int?
+        private var dragBaseSelected = Set<String>()
+        private var dragTouchedIds = Set<String>()
+        private var dragTouchedAssets: [String: PHAsset] = [:]
+        private let columnCount = 4
+        private let gridGap: CGFloat = 2
 
         init(_ parent: PhotoPickerView) {
             self.parent = parent
@@ -693,7 +698,7 @@ struct PhotoPickerView: UIViewRepresentable {
             if gestureRecognizer === selectPan,
                let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let v = pan.velocity(in: cv)
-                guard abs(v.x) > abs(v.y) * 1.15, abs(v.x) > 6 else { return false }
+                guard abs(v.x) > abs(v.y) * 0.85, abs(v.x) > 6 else { return false }
                 let p = pan.location(in: cv)
                 guard let ip = cv.indexPathForItem(at: p),
                       let a = asset(at: ip), !parent.model.isExisting(a) else { return false }
@@ -721,8 +726,7 @@ struct PhotoPickerView: UIViewRepresentable {
                 beginDrag(at: p, collectionView: cv)
             case .changed:
                 guard dragging else { return }
-                applyLine(from: lastPoint, to: p, collectionView: cv)
-                lastPoint = p
+                applyRectangle(to: p, collectionView: cv)
             case .ended, .cancelled, .failed:
                 endDrag(collectionView: cv)
             default:
@@ -738,8 +742,7 @@ struct PhotoPickerView: UIViewRepresentable {
                 beginDrag(at: p, collectionView: cv)
             case .changed:
                 guard dragging else { return }
-                applyLine(from: lastPoint, to: p, collectionView: cv)
-                lastPoint = p
+                applyRectangle(to: p, collectionView: cv)
             case .ended, .cancelled, .failed:
                 endDrag(collectionView: cv)
             default:
@@ -753,47 +756,87 @@ struct PhotoPickerView: UIViewRepresentable {
             guard !model.isExisting(asset) else { return }
             dragging = true
             dragSelect = !model.isSelected(asset)
-            visited = []
+            dragAnchorIndex = ip.item
+            dragBaseSelected = model.selectedIds
+            dragTouchedIds = []
+            dragTouchedAssets = [:]
             cv.isScrollEnabled = false
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            applyPoint(point, collectionView: cv)
-            lastPoint = point
+            applyRectangle(to: point, collectionView: cv)
         }
 
         private func endDrag(collectionView cv: UICollectionView) {
             guard dragging else { return }
             dragging = false
-            visited = []
+            dragAnchorIndex = nil
+            dragBaseSelected = []
+            dragTouchedIds = []
+            dragTouchedAssets = [:]
             cv.isScrollEnabled = true
             refreshVisible()
         }
 
-        private func applyLine(from a: CGPoint, to b: CGPoint, collectionView cv: UICollectionView) {
-            let dx = b.x - a.x
-            let dy = b.y - a.y
-            let dist = sqrt(dx * dx + dy * dy)
-            guard dist > 0.5 else { return }
-            let steps = max(1, Int(dist / 7.0))
-            for i in 1...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                applyPoint(CGPoint(x: a.x + dx * t, y: a.y + dy * t), collectionView: cv)
-            }
+        /// 手势当前位置对应的素材下标：4 列等宽正方形，按格子间距换算并夹在有效范围内。
+        private func itemIndex(at point: CGPoint, in cv: UICollectionView) -> Int? {
+            let count = parent.model.assets.count
+            guard count > 0 else { return nil }
+            let width = cv.bounds.width > 1 ? cv.bounds.width : UIScreen.main.bounds.width
+            let itemSide = max(40, floor((width - CGFloat(columnCount - 1) * gridGap) / CGFloat(columnCount)))
+            let pitch = itemSide + gridGap
+            let col = min(columnCount - 1, max(0, Int(floor(point.x / pitch))))
+            let row = max(0, Int(floor(point.y / pitch)))
+            let index = row * columnCount + col
+            return min(max(0, index), count - 1)
         }
 
-        private func applyPoint(_ point: CGPoint, collectionView cv: UICollectionView) {
-            guard let ip = cv.indexPathForItem(at: point), let asset = asset(at: ip) else { return }
-            let id = asset.localIdentifier
-            guard !visited.contains(id) else { return }
-            visited.insert(id)
+        /// 矩形区域多选：以按下格子为锚点，手势当前格子为对角，矩形覆盖的所有格子
+        /// 都按 dragSelect 勾选/取消（类似 iPhone 相册）；移出矩形的格子恢复按下前状态。
+        private func applyRectangle(to point: CGPoint, collectionView cv: UICollectionView) {
+            guard dragging, let anchor = dragAnchorIndex,
+                  let target = itemIndex(at: point, in: cv) else { return }
             let model = parent.model
-            guard !model.isExisting(asset) else { return }
-            model.setSelected(asset, dragSelect)
-            if let cell = cv.cellForItem(at: ip) as? PhotoAssetCell {
-                let order = (model.selectedOrder.firstIndex(of: id) ?? -1) + 1
-                cell.setState(selected: model.isSelected(asset),
-                              existing: model.isExisting(asset),
-                              order: max(order, 1))
+            let count = model.assets.count
+            guard count > 0 else { return }
+            let anchor = min(max(0, anchor), count - 1)
+            let r0 = anchor / columnCount
+            let c0 = anchor % columnCount
+            let r1 = target / columnCount
+            let c1 = target % columnCount
+            let rowMin = min(r0, r1), rowMax = max(r0, r1)
+            let colMin = min(c0, c1), colMax = max(c0, c1)
+
+            var rectAssets: [PHAsset] = []
+            var inRectIds = Set<String>()
+            for row in rowMin...rowMax {
+                for col in colMin...colMax {
+                    let idx = row * columnCount + col
+                    guard idx < count else { continue }
+                    let asset = model.assets[idx]
+                    guard !model.isExisting(asset) else { continue }
+                    inRectIds.insert(asset.localIdentifier)
+                    rectAssets.append(asset)
+                }
             }
+
+            // 已经移出矩形的格子：恢复到按下前的勾选状态
+            let leaving = dragTouchedIds.subtracting(inRectIds)
+            for id in leaving {
+                guard let asset = dragTouchedAssets[id], !model.isExisting(asset) else { continue }
+                let restored = dragBaseSelected.contains(id)
+                if model.isSelected(asset) != restored {
+                    model.setSelected(asset, restored)
+                }
+            }
+            // 矩形里的格子：统一设为本次拖选的目标状态
+            for asset in rectAssets {
+                let id = asset.localIdentifier
+                dragTouchedAssets[id] = asset
+                if model.isSelected(asset) != dragSelect {
+                    model.setSelected(asset, dragSelect)
+                }
+            }
+            dragTouchedIds = inRectIds
+            refreshVisible()
         }
     }
 }

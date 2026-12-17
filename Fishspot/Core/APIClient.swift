@@ -426,9 +426,9 @@ final class APIClient {
 
     /// `/api/geo/reverse` → 钓点基名（区 + 街道）与完整地址。
     ///
-    /// 单次尝试 + 短超时：这是「导入素材时给相册起名」用的，拿不到就退回日期名，
-    /// 绝不能把导入流程挂在这里（默认 3 次重试在弱网下会拖十几秒）。
-    func placeInfo(lat: Double, lng: Double, timeout: TimeInterval = 4) async throws -> PlaceInfo {
+    /// 单次尝试：钓点先在本地用日期临时名生成，再异步查服务端地名并改名，
+    /// 所以这里不阻塞导入流程，超时可以稍微放宽等待服务端排队。
+    func placeInfo(lat: Double, lng: Double, timeout: TimeInterval = 10) async throws -> PlaceInfo {
         var comps = URLComponents(url: url("/api/geo/reverse"), resolvingAgainstBaseURL: false)
         comps?.queryItems = [URLQueryItem(name: "lat", value: String(lat)),
                              URLQueryItem(name: "lng", value: String(lng))]

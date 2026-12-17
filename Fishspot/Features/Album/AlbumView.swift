@@ -366,11 +366,12 @@ struct SpotCard: View {
                 .clipped()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(spot.name)
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundColor(Theme.ink)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                SpotNameLabel(name: spot.name,
+                              isQuerying: app.isNamingSpot(spot),
+                              font: .system(size: 14.5, weight: .bold),
+                              color: Theme.ink,
+                              statusColor: Theme.ink2,
+                              lineLimit: 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 freshBadge
@@ -418,10 +419,12 @@ struct SpotCard: View {
                 .clipped()
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(spot.name)
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundColor(Theme.ink)
-                    .lineLimit(1)
+                SpotNameLabel(name: spot.name,
+                              isQuerying: app.isNamingSpot(spot),
+                              font: .system(size: 14.5, weight: .bold),
+                              color: Theme.ink,
+                              statusColor: Theme.ink2,
+                              lineLimit: 1)
                 HStack(spacing: 5) {
                     freshBadge
                     ForEach(spot.speciesList.prefix(2), id: \.self) { sp in
@@ -479,10 +482,12 @@ struct SpotCard: View {
     /// 纯文本列表：没有封面、没有拍摄时间，只留名称与素材数
     private var textBody: some View {
         HStack(spacing: 10) {
-            Text(spot.name)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundColor(Theme.ink)
-                .lineLimit(1)
+            SpotNameLabel(name: spot.name,
+                          isQuerying: app.isNamingSpot(spot),
+                          font: .system(size: 14.5, weight: .semibold),
+                          color: Theme.ink,
+                          statusColor: Theme.ink2,
+                          lineLimit: 1)
 
             freshBadge
 

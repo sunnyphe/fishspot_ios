@@ -174,10 +174,12 @@ struct SpotDetailView: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(spot.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
+                SpotNameLabel(name: spot.name,
+                              isQuerying: app.isNamingSpot(spot),
+                              font: .system(size: 15, weight: .semibold),
+                              color: .white,
+                              statusColor: .white.opacity(0.75),
+                              lineLimit: 1)
             }
 
             Spacer(minLength: 6)
