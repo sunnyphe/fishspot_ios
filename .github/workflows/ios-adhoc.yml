@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: adhoc-${{ github.ref }}
+  group: apple-signing
   cancel-in-progress: false
 
 jobs:
@@ -178,6 +178,54 @@ jobs:
             console.error(err);
             process.exit(1);
           });
+          JS
+
+      - name: Clean stale API development certificates
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          node <<'JS'
+          const crypto = require("crypto");
+          const keyId = (process.env.ASC_KEY_ID || "").trim();
+          const issuerId = (process.env.ASC_ISSUER_ID || "").trim();
+          const key = process.env.ASC_PRIVATE_KEY || "";
+          function b64url(input) { return Buffer.from(input).toString("base64url"); }
+          function makeToken() {
+            const now = Math.floor(Date.now() / 1000);
+            const header = b64url(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }));
+            const payload = b64url(JSON.stringify({ iss: issuerId, iat: now, exp: now + 600, aud: "appstoreconnect-v1" }));
+            const data = `${header}.${payload}`;
+            const sig = crypto.sign("sha256", Buffer.from(data), { key, dsaEncoding: "ieee-p1363" });
+            return `${data}.${b64url(sig)}`;
+          }
+          async function api(method, path) {
+            const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+              method,
+              headers: { Authorization: `Bearer ${makeToken()}`, "Content-Type": "application/json" },
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch (_) {}
+            return { status: res.status, json, text };
+          }
+          (async () => {
+            const r = await api("GET", "/v1/certificates?limit=200&fields[certificates]=name,displayName,certificateType");
+            if (r.status >= 400) {
+              console.log("::warning::查询签名证书失败", r.status);
+              return;
+            }
+            for (const c of (r.json?.data || [])) {
+              const a = c.attributes || {};
+              const apiCreated = a.displayName === "Created via API" || a.name === "Apple Development: Created via API";
+              if (!apiCreated) continue;
+              if (a.certificateType === "IOS_DISTRIBUTION" || a.certificateType === "DISTRIBUTION") continue;
+              const d = await api("DELETE", `/v1/certificates/${c.id}`);
+              console.log(`清理旧 API 开发证书 ${c.id} (${a.name}) => ${d.status}`);
+            }
+          })().catch((err) => { console.log("::warning::清理签名证书异常", String(err)); });
           JS
 
       - name: Archive (automatic signing)
