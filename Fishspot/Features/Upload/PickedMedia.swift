@@ -126,26 +126,21 @@ enum MediaImporter {
         let dst = FileManager.default.temporaryDirectory
             .appendingPathComponent("fs-pick-\(UUID().uuidString).\(ext)")
         try? FileManager.default.removeItem(at: dst)
-        guard FileManager.default.createFile(atPath: dst.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: dst) else { return nil }
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
+        // 直接让系统按文件流写盘，不经过 Data 回调；大视频/批量导入时内存占用稳定
         let ok: Bool = await withCheckedContinuation { cont in
-            PHAssetResourceManager.default().requestData(
-                for: resource, options: options,
-                dataReceivedHandler: { data in
-                    try? handle.write(contentsOf: data)
-                },
-                completionHandler: { error in
-                    try? handle.close()
-                    if error != nil {
-                        try? FileManager.default.removeItem(at: dst)
-                        cont.resume(returning: false)
-                    } else {
-                        cont.resume(returning: true)
-                    }
-                })
+            PHAssetResourceManager.default().writeData(
+                for: resource, toFile: dst, options: options
+            ) { error in
+                if error != nil {
+                    try? FileManager.default.removeItem(at: dst)
+                    cont.resume(returning: false)
+                } else {
+                    cont.resume(returning: true)
+                }
+            }
         }
         guard ok else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: dst.path)

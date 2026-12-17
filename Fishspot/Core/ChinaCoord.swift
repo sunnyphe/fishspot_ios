@@ -68,6 +68,24 @@ enum ChinaCoord {
         return (wLat, wLng)
     }
 
+    /// GCJ-02 → BD-09（百度地图坐标）
+    static func gcj2bd(_ lat: Double, _ lng: Double) -> (Double, Double) {
+        if isOutOfChina(lat, lng) { return (lat, lng) }
+        let x = lng
+        let y = lat
+        let z = sqrt(x * x + y * y) + 0.00002 * sin(y * .pi * 3000.0 / 180.0)
+        let theta = atan2(y, x) + 0.000003 * cos(x * .pi * 3000.0 / 180.0)
+        let bdLng = z * cos(theta) + 0.0065
+        let bdLat = z * sin(theta) + 0.006
+        return (bdLat, bdLng)
+    }
+
+    /// WGS-84 → BD-09（交给百度地图导航时用）
+    static func wgs2bd(_ lat: Double, _ lng: Double) -> (Double, Double) {
+        let (gLat, gLng) = wgs2gcj(lat, lng)
+        return gcj2bd(gLat, gLng)
+    }
+
     // MARK: - CLLocationCoordinate2D 便捷入口
 
     /// 交给地图前调用

@@ -241,6 +241,11 @@ final class SyncService: ObservableObject {
             lastAccountId = acc
             loaded = true
         }
+        if localOnly {
+            // 清掉以前导入中途崩溃/取消留下的空钓点，避免相册列表底部出现「无素材」
+            pruneEmptyLocalSpots()
+            scheduleLocalPosterBackfill()
+        }
         spots = derive()
         syncProtectedMedia()
         if localOnly {
@@ -355,11 +360,58 @@ final class SyncService: ObservableObject {
     /// 查询期间 `namingSpotUuids` 包含该钓点，界面显示「查询钓点……」。
     /// 会员与非会员走同一套流程（非会员只是不把数据同步到云端）。
     func resolveSpot(lat: Double, lng: Double, shotAt: Date?) async -> String {
+        resolveSpotSync(lat: lat, lng: lng, shotAt: shotAt)
+    }
+
+    /// 同步版本：用户确认导入时调用，一次性把该建的钓点建好再入队，
+    /// 中间没有挂起点，批量导入时不会为同一坐标重复建点。
+    @discardableResult
+    func resolveSpotSync(lat: Double, lng: Double, shotAt: Date?) -> String {
         if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
         let uuid = createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
                               lat: lat, lng: lng)
         startSpotNameLookup(uuid: uuid, lat: lat, lng: lng)
         return uuid
+    }
+
+    /// 清理非会员本地残留的空钓点（没有任何有效素材，且不是「无定位照片/视频」）。
+    /// 以前在扫描素材阶段就建点，取消导入或导入中崩溃会留下这些点。
+    private func pruneEmptyLocalSpots() {
+        guard localOnly else { return }
+        let used = Set(snapshot.media.filter { !$0.isDeleted }.map { $0.spotUuid })
+        let before = snapshot.spots.count
+        snapshot.spots.removeAll { s in
+            guard !s.isDeleted, (s.local ?? false), !s.isNoGps else { return false }
+            return !used.contains(s.uuid)
+        }
+        if snapshot.spots.count != before { persist() }
+    }
+
+    /// 补生成缺失的本地素材封面：只在本机原片还在时做，串行执行避免一次导入后集中吃内存。
+    private func scheduleLocalPosterBackfill() {
+        guard localOnly else { return }
+        let items = snapshot.media.filter { !$0.isDeleted && SyncService.isLocalMedia($0) }
+        let missing = items.filter { m in
+            LocalPreview.existingPoster(mediaUuid: m.uuid) == nil
+                && OriginalStore.fileURL(cacheKey: m.uuid) != nil
+        }
+        guard !missing.isEmpty else { return }
+        Task { [weak self] in
+            var changed = false
+            for m in missing {
+                if Task.isCancelled { return }
+                guard LocalPreview.existingPoster(mediaUuid: m.uuid) == nil,
+                      let url = OriginalStore.fileURL(cacheKey: m.uuid) else { continue }
+                if await LocalPreview.makePoster(mediaUuid: m.uuid,
+                                                 fileURL: url,
+                                                 isVideo: m.kind == "video") != nil {
+                    changed = true
+                }
+            }
+            guard changed, let self else { return }
+            self.spots = self.derive()
+            self.onSpotsChanged?()
+        }
     }
 
     /// 建点：重名补序号（`XX · 2`），与服务端 `spot_name_for` 同一口径
@@ -777,6 +829,8 @@ final class SyncService: ObservableObject {
                 } else {
                     localPath = UploadManager.shared.localFileURL(forMedia: m.uuid)?.path
                 }
+                // 本地照片封面还没生成好时直接用原图顶一下，避免卡片出现「无素材」
+                let localPoster: String? = poster ?? ((isLocal && m.kind != "video") ? localPath : nil)
                 let item = MediaItem(
                     id: m.id, spot_id: m.spotId, kind: m.kind,
                     title: m.title.isEmpty ? nil : m.title,
@@ -790,7 +844,7 @@ final class SyncService: ObservableObject {
                     play_key: m.playKey.isEmpty ? nil : m.playKey,
                     uuid: m.uuid, updatedTs: m.updatedTs, is_deleted: 0,
                     localPath: localPath,
-                    localPoster: poster,
+                    localPoster: localPoster,
                     localNote: note?.text, localProgress: note?.progress)
                 rows.append((item, m.shotAt ?? "", m.id))
             }
@@ -819,6 +873,8 @@ final class SyncService: ObservableObject {
                 a.shotAt == b.shotAt ? a.weight > b.weight : a.shotAt > b.shotAt
             }
             let items = rows.map { $0.item }
+            // 没有任何素材的空钓点不要出现在相册列表里（否则卡片只能显示「无素材」）
+            guard !items.isEmpty else { continue }
             let latest = rows.compactMap { $0.shotAt.isEmpty ? nil : $0.shotAt }.max() ?? ""
             let coverKey = items.first?.thumbPath ?? ""
             out.append(Spot(

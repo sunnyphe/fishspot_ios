@@ -231,7 +231,7 @@ final class UploadManager: ObservableObject {
                     guard await LocalPreview.makePoster(mediaUuid: item.mediaUuid,
                                                         fileURL: item.url,
                                                         isVideo: item.isVideo) != nil else { return }
-                    self?.notifyLocalChange()
+                    self?.notifyPosterProgress()
                 }
             }
         }
@@ -302,6 +302,19 @@ final class UploadManager: ObservableObject {
         Task { [weak self] in
             guard await LocalPreview.makePoster(mediaUuid: mediaUuid, fileURL: url, isVideo: isVideo) != nil
             else { return }
+            self?.notifyPosterProgress()
+        }
+    }
+
+    private var posterNotifyScheduled = false
+
+    /// 批量生成封面时合并刷新，避免 170 条素材触发 170 次相册重算
+    private func notifyPosterProgress() {
+        if posterNotifyScheduled { return }
+        posterNotifyScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            self?.posterNotifyScheduled = false
             self?.notifyLocalChange()
         }
     }

@@ -8,23 +8,31 @@ struct MainView: View {
         ZStack {
             Theme.bg.ignoresSafeArea()
 
-            Group {
+            ZStack {
+                // 相册页常驻不销毁：切到地图/我的再回来时，列表滚动位置原样保留
+                NavigationStack {
+                    AlbumView(namespace: ns)
+                        .navPageChrome(title: "小包钓点", action: .add)
+                }
+                .opacity(app.tab == .album ? 1 : 0)
+                .allowsHitTesting(app.tab == .album)
+                .accessibilityHidden(app.tab != .album)
+
                 switch app.tab {
-                case .album:
-                    NavigationStack {
-                        AlbumView(namespace: ns)
-                            .navPageChrome(title: "小包钓点", action: .add)
-                    }
                 case .map:
                     NavigationStack {
                         SpotsMapView(namespace: ns)
                             .navPageChrome(title: "地图", action: .mapSwitch)
                     }
+                    .transition(.opacity)
                 case .mine:
                     NavigationStack {
                         ProfileTabView()
                             .navPageChrome(title: "我的", action: .none)
                     }
+                    .transition(.opacity)
+                case .album:
+                    EmptyView()
                 }
             }
             .zIndex(0)

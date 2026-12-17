@@ -10,7 +10,7 @@ struct ProfileTabView: View {
     @State private var confirmLogout = false
     @State private var showPwd = false
     // 开发阶段临时功能：正式版移除（连同 DebugLog.swift 与菜单里的开关）
-    @AppStorage(DebugLog.enabledKey) private var debugLogUpload = false
+    @AppStorage(DebugLog.enabledKey) private var debugLogUpload = true
 
     var body: some View {
         ScrollView {
@@ -30,12 +30,6 @@ struct ProfileTabView: View {
         }
         .sheet(isPresented: $showPwd) {
             ChangePwdView()
-        }
-        .confirmationDialog("确定退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) {
-                app.logout()
-            }
-            Button("取消", role: .cancel) {}
         }
     }
 
@@ -115,13 +109,28 @@ struct ProfileTabView: View {
             divider
             debugLogRow
             divider
-            row(icon: "rectangle.portrait.and.arrow.right", title: "退出登录", danger: true) {
-                confirmLogout = true
-            }
+            logoutRow
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: Theme.ink.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+
+    /// 退出登录这一行。确认框必须挂在这个按钮本身上：挂在页面根视图时，
+    /// 弹出层会以整页中心为锚点跑到屏幕中间，而不是按钮旁边。
+    private var logoutRow: some View {
+        Button {
+            confirmLogout = true
+        } label: {
+            rowContent(icon: "rectangle.portrait.and.arrow.right", title: "退出登录", danger: true)
+        }
+        .buttonStyle(.plain)
+        .confirmationDialog("确定退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                app.logout()
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     // 开发阶段临时功能：正式版本需要整体移除

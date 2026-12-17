@@ -99,7 +99,9 @@ final class PhotoPickerModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
 
     override init() {
         super.init()
-        thumbCache.countLimit = 400
+        // 缩略图缓存只保留适量：一次导入上百条时缓存太大也会把内存顶爆
+        thumbCache.countLimit = 180
+        thumbCache.totalCostLimit = 64 * 1024 * 1024
         imageManager.allowsCachingHighQualityImages = false
     }
 
@@ -222,6 +224,33 @@ final class PhotoPickerModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         selectedIds = []
     }
 
+    /// 批量修改勾选状态：一次拖选会扫过很多格，合并成一次发布避免频繁刷新界面
+    func applySelection(_ assets: [PHAsset], select: Bool) {
+        guard !assets.isEmpty else { return }
+        var order = selectedOrder
+        var set = selectedIds
+        var changed = false
+        for asset in assets {
+            guard !isExisting(asset) else { continue }
+            let id = asset.localIdentifier
+            if select {
+                if !set.contains(id) {
+                    order.append(id)
+                    set.insert(id)
+                    changed = true
+                }
+            } else if set.contains(id) {
+                order.removeAll { $0 == id }
+                set.remove(id)
+                changed = true
+            }
+        }
+        if changed {
+            selectedOrder = order
+            selectedIds = set
+        }
+    }
+
     /// 单元格显示时再按原始文件名做一次兜底匹配（老版本导入的素材没有映射记录）
     func resolveNameIfNeeded(for asset: PHAsset) {
         let id = asset.localIdentifier
@@ -281,7 +310,8 @@ final class PhotoPickerModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             DispatchQueue.main.async {
                 if let image, !cancelled, !degraded {
-                    self?.thumbCache.setObject(image, forKey: key)
+                    let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+                    self?.thumbCache.setObject(image, forKey: key, cost: cost)
                 }
                 completion(image)
             }
@@ -550,6 +580,10 @@ struct PhotoPickerView: UIViewRepresentable {
         context.coordinator.sync()
     }
 
+    static func dismantleUIView(_ uiView: UICollectionView, coordinator: Coordinator) {
+        coordinator.cleanup()
+    }
+
     @MainActor
     final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching, UIGestureRecognizerDelegate {
         var parent: PhotoPickerView
@@ -564,16 +598,29 @@ struct PhotoPickerView: UIViewRepresentable {
 
         private var dragging = false
         private var dragSelect = true
-        /// 矩形选择的锚点（起点格子下标）、按下前的已选集合与当前矩形内的素材
-        private var dragAnchorIndex: Int?
-        private var dragBaseSelected = Set<String>()
+        /// 本次拖选已经处理过的素材（避免同一格反复改状态）
         private var dragTouchedIds = Set<String>()
-        private var dragTouchedAssets: [String: PHAsset] = [:]
+        /// 上一次手指位置（窗口坐标，与滚动无关），用于沿滑动路径连线补格
+        private var lastPaintWindowPoint: CGPoint?
+        /// 拖到上下边缘时自动滚动
+        private var dragTimer: Timer?
         private let columnCount = 4
         private let gridGap: CGFloat = 2
 
         init(_ parent: PhotoPickerView) {
             self.parent = parent
+        }
+
+        deinit {
+            dragTimer?.invalidate()
+        }
+
+        func cleanup() {
+            stopDragTimer()
+            dragging = false
+            dragTouchedIds = []
+            lastPaintWindowPoint = nil
+            collectionView?.isScrollEnabled = true
         }
 
         func sync() {
@@ -681,7 +728,7 @@ struct PhotoPickerView: UIViewRepresentable {
             let assets = indexPaths.compactMap { asset(at: $0) }
             guard !assets.isEmpty else { return }
             let size = parent.model.thumbnailSize(for: collectionView.bounds.width)
-            parent.model.startCaching(Array(assets.prefix(40)), size: size)
+            parent.model.startCaching(Array(assets.prefix(24)), size: size)
             for a in assets { parent.model.resolveNameIfNeeded(for: a) }
         }
 
@@ -698,11 +745,11 @@ struct PhotoPickerView: UIViewRepresentable {
             if gestureRecognizer === selectPan,
                let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let v = pan.velocity(in: cv)
-                guard abs(v.x) > abs(v.y) * 0.85, abs(v.x) > 6 else { return false }
                 let p = pan.location(in: cv)
                 guard let ip = cv.indexPathForItem(at: p),
                       let a = asset(at: ip), !parent.model.isExisting(a) else { return false }
-                return true
+                // 横向滑动直接进入滑动选择；纵向留给列表滚动（长按后再拖可任意方向涂选）
+                return abs(v.x) > abs(v.y) * 0.85 && abs(v.x) > 6
             }
             if gestureRecognizer === longPress {
                 let p = gestureRecognizer.location(in: cv)
@@ -720,13 +767,12 @@ struct PhotoPickerView: UIViewRepresentable {
 
         @objc func handleLongPress(_ g: UILongPressGestureRecognizer) {
             guard let cv = collectionView else { return }
-            let p = g.location(in: cv)
             switch g.state {
             case .began:
-                beginDrag(at: p, collectionView: cv)
+                beginDrag(at: g.location(in: nil), collectionView: cv)
             case .changed:
                 guard dragging else { return }
-                applyRectangle(to: p, collectionView: cv)
+                continueDrag(to: g.location(in: nil), collectionView: cv)
             case .ended, .cancelled, .failed:
                 endDrag(collectionView: cv)
             default:
@@ -736,13 +782,12 @@ struct PhotoPickerView: UIViewRepresentable {
 
         @objc func handleSelectPan(_ g: UIPanGestureRecognizer) {
             guard let cv = collectionView else { return }
-            let p = g.location(in: cv)
             switch g.state {
             case .began:
-                beginDrag(at: p, collectionView: cv)
+                beginDrag(at: g.location(in: nil), collectionView: cv)
             case .changed:
                 guard dragging else { return }
-                applyRectangle(to: p, collectionView: cv)
+                continueDrag(to: g.location(in: nil), collectionView: cv)
             case .ended, .cancelled, .failed:
                 endDrag(collectionView: cv)
             default:
@@ -750,93 +795,112 @@ struct PhotoPickerView: UIViewRepresentable {
             }
         }
 
-        private func beginDrag(at point: CGPoint, collectionView cv: UICollectionView) {
-            guard let ip = cv.indexPathForItem(at: point), let asset = asset(at: ip) else { return }
+        /// `windowPoint` 是窗口坐标：自动滚动时内容坐标会变，窗口坐标里手指不动。
+        private func beginDrag(at windowPoint: CGPoint, collectionView cv: UICollectionView) {
+            let contentPoint = cv.convert(windowPoint, from: nil)
+            guard let ip = cv.indexPathForItem(at: contentPoint), let asset = asset(at: ip) else { return }
             let model = parent.model
             guard !model.isExisting(asset) else { return }
             dragging = true
             dragSelect = !model.isSelected(asset)
-            dragAnchorIndex = ip.item
-            dragBaseSelected = model.selectedIds
             dragTouchedIds = []
-            dragTouchedAssets = [:]
+            lastPaintWindowPoint = windowPoint
             cv.isScrollEnabled = false
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            applyRectangle(to: point, collectionView: cv)
+            paintLine(from: windowPoint, to: windowPoint, in: cv)
+            startDragTimer(cv)
+        }
+
+        private func continueDrag(to windowPoint: CGPoint, collectionView cv: UICollectionView) {
+            guard dragging else { return }
+            let from = lastPaintWindowPoint ?? windowPoint
+            lastPaintWindowPoint = windowPoint
+            paintLine(from: from, to: windowPoint, in: cv)
         }
 
         private func endDrag(collectionView cv: UICollectionView) {
             guard dragging else { return }
             dragging = false
-            dragAnchorIndex = nil
-            dragBaseSelected = []
+            stopDragTimer()
+            lastPaintWindowPoint = nil
             dragTouchedIds = []
-            dragTouchedAssets = [:]
             cv.isScrollEnabled = true
             refreshVisible()
         }
 
-        /// 手势当前位置对应的素材下标：4 列等宽正方形，按格子间距换算并夹在有效范围内。
-        private func itemIndex(at point: CGPoint, in cv: UICollectionView) -> Int? {
-            let count = parent.model.assets.count
-            guard count > 0 else { return nil }
+        /// 沿手指划过的轨迹把经过的格子都勾上/取消（iPhone 相册的滑动选择），
+        /// 并在轨迹上按小步长采样，快速滑动也不会漏格。
+        private func paintLine(from: CGPoint, to: CGPoint, in cv: UICollectionView) {
+            guard dragging else { return }
+            let model = parent.model
             let width = cv.bounds.width > 1 ? cv.bounds.width : UIScreen.main.bounds.width
             let itemSide = max(40, floor((width - CGFloat(columnCount - 1) * gridGap) / CGFloat(columnCount)))
-            let pitch = itemSide + gridGap
-            let col = min(columnCount - 1, max(0, Int(floor(point.x / pitch))))
-            let row = max(0, Int(floor(point.y / pitch)))
-            let index = row * columnCount + col
-            return min(max(0, index), count - 1)
+            let dx = to.x - from.x
+            let dy = to.y - from.y
+            let distance = hypot(dx, dy)
+            let step = max(6, itemSide * 0.25)
+            let steps = max(1, Int((distance / step).rounded(.up)))
+            var picked: [PHAsset] = []
+            for i in 0...steps {
+                let t = steps == 0 ? 1 : CGFloat(i) / CGFloat(steps)
+                let wp = CGPoint(x: from.x + dx * t, y: from.y + dy * t)
+                let contentPoint = cv.convert(wp, from: nil)
+                guard contentPoint.x >= 0, contentPoint.x <= cv.bounds.width,
+                      contentPoint.y >= 0 else { continue }
+                guard let ip = cv.indexPathForItem(at: contentPoint),
+                      let asset = asset(at: ip) else { continue }
+                let id = asset.localIdentifier
+                guard !dragTouchedIds.contains(id) else { continue }
+                dragTouchedIds.insert(id)
+                guard !model.isExisting(asset) else { continue }
+                picked.append(asset)
+            }
+            if !picked.isEmpty {
+                model.applySelection(picked, select: dragSelect)
+                refreshVisible()
+            }
         }
 
-        /// 矩形区域多选：以按下格子为锚点，手势当前格子为对角，矩形覆盖的所有格子
-        /// 都按 dragSelect 勾选/取消（类似 iPhone 相册）；移出矩形的格子恢复按下前状态。
-        private func applyRectangle(to point: CGPoint, collectionView cv: UICollectionView) {
-            guard dragging, let anchor = dragAnchorIndex,
-                  let target = itemIndex(at: point, in: cv) else { return }
-            let model = parent.model
-            let count = model.assets.count
-            guard count > 0 else { return }
-            let anchorIdx = min(max(0, anchor), count - 1)
-            let r0 = anchorIdx / columnCount
-            let c0 = anchorIdx % columnCount
-            let r1 = target / columnCount
-            let c1 = target % columnCount
-            let rowMin = min(r0, r1), rowMax = max(r0, r1)
-            let colMin = min(c0, c1), colMax = max(c0, c1)
+        // MARK: 拖到边缘自动滚动
 
-            var rectAssets: [PHAsset] = []
-            var inRectIds = Set<String>()
-            for row in rowMin...rowMax {
-                for col in colMin...colMax {
-                    let idx = row * columnCount + col
-                    guard idx < count else { continue }
-                    let asset = model.assets[idx]
-                    guard !model.isExisting(asset) else { continue }
-                    inRectIds.insert(asset.localIdentifier)
-                    rectAssets.append(asset)
+        private func startDragTimer(_ cv: UICollectionView) {
+            stopDragTimer()
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self, weak cv] _ in
+                Task { @MainActor in
+                    guard let self, let cv, self.dragging else { return }
+                    self.dragTick(cv)
                 }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            dragTimer = timer
+        }
 
-            // 已经移出矩形的格子：恢复到按下前的勾选状态
-            let leaving = dragTouchedIds.subtracting(inRectIds)
-            for id in leaving {
-                guard let asset = dragTouchedAssets[id], !model.isExisting(asset) else { continue }
-                let restored = dragBaseSelected.contains(id)
-                if model.isSelected(asset) != restored {
-                    model.setSelected(asset, restored)
-                }
+        private func stopDragTimer() {
+            dragTimer?.invalidate()
+            dragTimer = nil
+        }
+
+        private func dragTick(_ cv: UICollectionView) {
+            guard let wp = lastPaintWindowPoint else { return }
+            let visible = cv.convert(cv.bounds, to: nil)
+            let edge: CGFloat = 64
+            let bottomGap = visible.maxY - wp.y
+            let topGap = wp.y - visible.minY
+            var delta: CGFloat = 0
+            if bottomGap >= 0, bottomGap <= edge {
+                delta = min(16, max(3, (edge - bottomGap) / 4))
+            } else if topGap >= 0, topGap <= edge {
+                delta = -min(16, max(3, (edge - topGap) / 4))
             }
-            // 矩形里的格子：统一设为本次拖选的目标状态
-            for asset in rectAssets {
-                let id = asset.localIdentifier
-                dragTouchedAssets[id] = asset
-                if model.isSelected(asset) != dragSelect {
-                    model.setSelected(asset, dragSelect)
-                }
-            }
-            dragTouchedIds = inRectIds
-            refreshVisible()
+            guard delta != 0 else { return }
+            let minY = -cv.adjustedContentInset.top
+            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+            let current = cv.contentOffset.y
+            let next = min(maxY, max(minY, current + delta))
+            guard abs(next - current) > 0.01 else { return }
+            cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: next)
+            // 内容滚过手指下方时，把新滑到手指下的格子也选上
+            paintLine(from: wp, to: wp, in: cv)
         }
     }
 }
@@ -851,10 +915,11 @@ struct PhotoAssetPreview: View {
     @State private var player: AVPlayer?
     @State private var loading = true
     @State private var failed = false
+    @State private var dragOffset: CGFloat = 0
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black.opacity(max(0.25, 1 - Double(dragOffset) / 420)).ignoresSafeArea()
 
             if asset.mediaType == .video {
                 if let player {
@@ -927,7 +992,27 @@ struct PhotoAssetPreview: View {
                 }
                 .padding(.bottom, 26)
             }
+            .offset(y: dragOffset)
         }
+        // 预览里向下滑只退出预览、回到选择列表，不要把整个导入面板也带下去
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .onChanged { value in
+                    let dy = value.translation.height
+                    guard dy > 0, abs(dy) > abs(value.translation.width) else { return }
+                    dragOffset = dy
+                }
+                .onEnded { value in
+                    let dy = value.translation.height
+                    if dy > 90, abs(dy) > abs(value.translation.width) {
+                        onClose()
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            dragOffset = 0
+                        }
+                    }
+                }
+        )
         .onAppear { load() }
         .onDisappear {
             player?.pause()

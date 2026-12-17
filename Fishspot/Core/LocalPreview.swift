@@ -110,14 +110,30 @@ enum LocalPreview {
         return FileManager.default.fileExists(atPath: path) ? path : nil
     }
 
-    /// 生成封面（也就是照片的压缩展示版）；已有就直接返回，失败返回 nil
+    /// 生成封面（也就是照片的压缩展示版）；已有就直接返回，失败返回 nil。
+    /// 用信号量限制同时解码的数量：一次导入上百条时逐条跑，避免多张大图同时
+    /// 解码把内存顶爆；单张速度不变，用户感知不到。
     @discardableResult
     static func makePoster(mediaUuid: String, fileURL: URL, isVideo: Bool) async -> String? {
         guard !mediaUuid.isEmpty, FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         if let hit = existingPoster(mediaUuid: mediaUuid) { return hit }
+        await PosterLimiter.shared.acquire()
+        let result = await generatePoster(mediaUuid: mediaUuid, fileURL: fileURL, isVideo: isVideo)
+        await PosterLimiter.shared.release()
+        return result
+    }
 
-        let image = isVideo ? await videoFrame(fileURL) : photoThumb(fileURL)
-        guard let img = image, let data = img.jpegData(compressionQuality: 0.82) else { return nil }
+    private static func generatePoster(mediaUuid: String, fileURL: URL, isVideo: Bool) async -> String? {
+        if let hit = existingPoster(mediaUuid: mediaUuid) { return hit }
+        let image: UIImage?
+        if isVideo {
+            image = await videoFrame(fileURL)
+        } else {
+            image = autoreleasepool { photoThumb(fileURL) }
+        }
+        guard let img = image else { return nil }
+        let data: Data? = autoreleasepool { img.jpegData(compressionQuality: 0.82) }
+        guard let data else { return nil }
         let dst = posterURL(mediaUuid: mediaUuid)
         do {
             try data.write(to: dst, options: .atomic)
@@ -353,6 +369,34 @@ enum LocalPreview {
                 // 保住 gen，否则它可能在回调前被释放，图像生成直接被取消
                 _ = gen
                 cont.resume(returning: cg.map { UIImage(cgImage: $0) })
+            }
+        }
+    }
+    /// 简单并发闸门：同一时刻最多 2 张封面在解码/抽帧
+    private actor PosterLimiter {
+        static let shared = PosterLimiter(limit: 2)
+        private let limit: Int
+        private var active = 0
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        init(limit: Int) { self.limit = limit }
+
+        func acquire() async {
+            if active < limit {
+                active += 1
+                return
+            }
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+
+        func release() {
+            if waiters.isEmpty {
+                active -= 1
+            } else {
+                let next = waiters.removeFirst()
+                next.resume()
             }
         }
     }

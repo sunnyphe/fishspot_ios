@@ -48,6 +48,8 @@ struct UploadSheet: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: previewing?.localIdentifier)
+        // 正在看素材预览时禁止下拉关闭整个导入面板，下滑只关闭预览
+        .interactiveDismissDisabled(previewing != nil)
         .overlay {
             if let prompt {
                 ImportPromptCard(
@@ -281,8 +283,10 @@ struct UploadSheet: View {
                 media.lat = tag.lat
                 media.lng = tag.lng
                 if let s = tag.shotAt { media.shotAt = s }
-                media.spotUuid = await SyncService.shared.resolveSpot(
-                    lat: tag.lat, lng: tag.lng, shotAt: media.shotAt)
+                // 这里只匹配已经存在的钓点，不新建。新建放到用户确认导入之后，
+                // 避免导入到一半取消/崩溃时留下一堆没有素材的空钓点。
+                media.spotUuid = SyncService.shared.matchSpot(
+                    lat: tag.lat, lng: tag.lng)?.uuid
                 withGps.append(PendingItem(row: rid, media: media))
             } else {
                 media.noGps = true
@@ -332,6 +336,10 @@ struct UploadSheet: View {
         for item in withGps {
             var m = item.media
             m.ensureMediaUuid()
+            if m.spotUuid == nil, let lat = m.lat, let lng = m.lng {
+                m.spotUuid = SyncService.shared.resolveSpotSync(
+                    lat: lat, lng: lng, shotAt: m.shotAt)
+            }
             if let aid = m.sourceAssetId, let mu = m.mediaUuid {
                 AssetIdentityStore.shared.register(assetId: aid, mediaUuid: mu)
             }

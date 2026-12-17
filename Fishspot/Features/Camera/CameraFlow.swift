@@ -109,8 +109,11 @@ final class CameraController: NSObject, ObservableObject {
     @Published private(set) var flashAvailable = false
     @Published private(set) var isRecording = false
     @Published private(set) var recordingSeconds = 0
+    /// 录像时没有麦克风权限的提示文字（开始录像时展示）
+    @Published private(set) var recordingNotice: String?
     @Published private(set) var capturing = false
     @Published var errorMessage: String?
+    @Published private(set) var micAvailable = false
     @Published private(set) var lastCapture: CameraCapture?
 
     let session = AVCaptureSession()
@@ -130,13 +133,27 @@ final class CameraController: NSObject, ObservableObject {
     func start() {
         if configuredInternal {
             sessionQueue.async {
+                // 用户可能刚在系统设置里打开了麦克风权限，回到相机页时补加音频输入
+                if self.audioInput == nil,
+                   AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                   let device = AVCaptureDevice.default(for: .audio),
+                   let input = try? AVCaptureDeviceInput(device: device) {
+                    self.session.beginConfiguration()
+                    if self.session.canAddInput(input) {
+                        self.session.addInput(input)
+                        self.audioInput = input
+                    }
+                    self.session.commitConfiguration()
+                }
                 if !self.session.isRunning { self.session.startRunning() }
                 if self.flashOn { self.applyTorch(true) }
-            }
-            DispatchQueue.main.async {
-                if self.isAuthorized == false {
-                    self.isAuthorized = true
-                    self.denied = false
+                let hasAudio = self.audioInput != nil
+                DispatchQueue.main.async {
+                    self.micAvailable = hasAudio
+                    if self.isAuthorized == false {
+                        self.isAuthorized = true
+                        self.denied = false
+                    }
                 }
             }
             return
@@ -218,6 +235,7 @@ final class CameraController: NSObject, ObservableObject {
             }
             self.configuredInternal = true
             let hasFlash = self.videoInput?.device.hasFlash ?? false
+            let hasAudio = self.audioInput != nil
             if self.flashOn { self.applyTorch(true) }
             DispatchQueue.main.async {
                 self.configured = true
@@ -225,6 +243,7 @@ final class CameraController: NSObject, ObservableObject {
                 self.isAuthorized = true
                 self.denied = false
                 self.flashAvailable = hasFlash
+                self.micAvailable = hasAudio
             }
         }
     }
@@ -355,6 +374,11 @@ final class CameraController: NSObject, ObservableObject {
     func startRecording() {
         guard isAuthorized, !isRecording, !capturing else { return }
         errorMessage = nil
+        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized || !micAvailable {
+            recordingNotice = "未开启麦克风权限，录像将没有声音"
+        } else {
+            recordingNotice = nil
+        }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("fs-camera-\(UUID().uuidString).mov")
         try? FileManager.default.removeItem(at: url)
@@ -377,6 +401,7 @@ final class CameraController: NSObject, ObservableObject {
 
     func stopRecording() {
         guard isRecording else { return }
+        recordingNotice = nil
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.movieOutput.isRecording {
@@ -393,11 +418,13 @@ final class CameraController: NSObject, ObservableObject {
     func resetCapture() {
         lastCapture = nil
         errorMessage = nil
+        recordingNotice = nil
     }
 
     /// 用户点左上角退出：若正在录像，安静丢弃这次结果
     func abort() {
         discardRecording = true
+        recordingNotice = nil
         if isRecording {
             sessionQueue.async { [weak self] in
                 guard let self else { return }
@@ -427,6 +454,7 @@ final class CameraController: NSObject, ObservableObject {
         let started = recordStartedAt ?? Date()
         stopTimer()
         isRecording = false
+        recordingNotice = nil
         if discardRecording {
             discardRecording = false
             try? FileManager.default.removeItem(at: url)
@@ -570,6 +598,7 @@ struct CameraFlowView: View {
 @MainActor
 private struct CameraStageView: View {
     @ObservedObject var controller: CameraController
+    @ObservedObject private var locator = UserLocation.shared
     let onExit: () -> Void
 
     @State private var hintVisible = false
@@ -596,6 +625,10 @@ private struct CameraStageView: View {
 
             VStack(spacing: 0) {
                 topBar
+                if locator.denied {
+                    locationNotice
+                        .padding(.top, 6)
+                }
                 Spacer(minLength: 0)
                 bottomControls
             }
@@ -674,8 +707,34 @@ private struct CameraStageView: View {
         .padding(.top, 8)
     }
 
+    private var locationNotice: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "location.slash.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text("未开启定位权限，拍摄的素材无法自动生成钓点")
+                .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.58))
+        .clipShape(Capsule())
+        .padding(.horizontal, 20)
+    }
+
     private var bottomControls: some View {
         VStack(spacing: 16) {
+            if controller.isRecording, let notice = controller.recordingNotice {
+                Text(notice)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.62))
+                    .clipShape(Capsule())
+                    .transition(.opacity)
+            }
+
             if hintVisible {
                 Text("轻触拍照，按住摄像")
                     .font(.system(size: 12.5, weight: .medium))

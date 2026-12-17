@@ -35,7 +35,13 @@ final class DebugLog {
     private var retryDelay: TimeInterval = 2
 
     private init() {
-        enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        // 开发阶段默认开启：只有用户明确关掉过才按 false 处理
+        if let saved = UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool {
+            enabled = saved
+        } else {
+            UserDefaults.standard.set(true, forKey: Self.enabledKey)
+            enabled = true
+        }
         if let saved = UserDefaults.standard.string(forKey: Self.deviceIDKey), !saved.isEmpty {
             deviceID = saved
         } else {
@@ -47,9 +53,14 @@ final class DebugLog {
         loadPersisted()
     }
 
+    /// 开关当前是否开启（未设置过时按开发阶段默认值 true）
+    static var isEnabledNow: Bool {
+        (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
+    }
+
     /// App 启动时调用：如果上次开着开关，继续收集并补传历史待发日志。
     func bootstrap() {
-        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        guard Self.isEnabledNow else { return }
         queue.async { [weak self] in
             guard let self else { return }
             self.enabled = true
@@ -76,7 +87,7 @@ final class DebugLog {
 
     /// 进后台前调用：马上把待发队列写盘，并尝试立即上传一批，减少被杀进程丢日志的概率
     func flushNow() {
-        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        guard Self.isEnabledNow else { return }
         queue.async { [weak self] in
             guard let self, self.enabled else { return }
             self.persistLocked()
@@ -92,7 +103,7 @@ final class DebugLog {
 
     func log(_ level: String, _ message: String) {
         // 开关关闭时连字符串都尽量不做，避免影响正常性能
-        guard UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        guard Self.isEnabledNow else { return }
         queue.async { [weak self] in
             guard let self, self.enabled else { return }
             self.appendLocked(level: level, msg: message)
