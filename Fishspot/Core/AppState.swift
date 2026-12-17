@@ -101,6 +101,9 @@ final class AppState: ObservableObject {
 
     private(set) var token: String?
     private var cancellables = Set<AnyCancellable>()
+    /// 深链 `fishspot://share/<token>` 带来的待导入分享（未登录/启动中先暂存）
+    private var pendingShare: (token: String, action: String?)?
+    private var shareImporting = false
 
     init() {
         // 会员状态决定本地/云端模式：非会员只在本机使用，不拉取也不上传云端
@@ -325,6 +328,10 @@ final class AppState: ObservableObject {
                 DebugLog.info("启动：钓点加载完成 count=\(spots.count)")
                 // 上次没传完的任务，登录态恢复后立刻续传
                 UploadManager.shared.activate(accountId: me.id)
+                ShareManager.shared.activate(accountId: me.id)
+                // isBooting 由 defer 置 false 之前先处理冷启动深链，否则会被 guard 挡住
+                isBooting = false
+                processPendingShareIfNeeded()
             }
         } catch {
             DebugLog.warn("启动：登录态恢复失败 \(error.localizedDescription)")
@@ -382,6 +389,8 @@ final class AppState: ObservableObject {
                 SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
                 await loadSpots()
                 UploadManager.shared.activate(accountId: me.id)
+                ShareManager.shared.activate(accountId: me.id)
+                processPendingShareIfNeeded()
             }
         } catch let e as APIError {
             APIClient.shared.token = nil
@@ -415,6 +424,8 @@ final class AppState: ObservableObject {
             SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
             await loadSpots()
             UploadManager.shared.activate(accountId: resp.account.id)
+            ShareManager.shared.activate(accountId: resp.account.id)
+            processPendingShareIfNeeded()
         }
     }
 
@@ -480,7 +491,10 @@ final class AppState: ObservableObject {
     func logout() {
         DebugLog.info("退出登录 user=\(account?.id ?? 0)")
         UploadManager.shared.suspend()
+        ShareManager.shared.suspend()
         SyncService.shared.suspend()
+        pendingShare = nil
+        shareImporting = false
         Keychain.delete("fs_token")
         APIClient.shared.token = nil
         APIClient.shared.mediaToken = nil
@@ -699,6 +713,234 @@ final class AppState: ObservableObject {
             let list = spot.items.map { $0.id == mediaID ? transform($0) : $0 }
             return spot.with(media: list)
         }
+    }
+
+    // MARK: - 分享深链导入（fishspot://share/<token>）
+
+    /// 分享页点「在app里打开」/ 定位 / 导航时通过自定义 scheme 唤起 App。
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "fishspot" else { return }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let host = (comps?.host ?? "").lowercased()
+        let parts = (comps?.path ?? "").split(separator: "/").map(String.init)
+        var token = ""
+        if host == "share" {
+            token = parts.first ?? ""
+        } else if parts.first?.lowercased() == "share" {
+            token = parts.count > 1 ? parts[1] : ""
+        }
+        guard token.range(of: "^[A-Za-z0-9_-]{4,80}$", options: .regularExpression) != nil else {
+            return
+        }
+        let action = comps?.queryItems?.first(where: { $0.name == "action" })?.value
+        pendingShare = (token, action)
+        processPendingShareIfNeeded()
+    }
+
+    /// 登录/启动完成后处理暂存的分享深链
+    func processPendingShareIfNeeded() {
+        guard !isBooting, account != nil, !mustChangePwd,
+              !shareImporting, let pending = pendingShare else { return }
+        pendingShare = nil
+        shareImporting = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.importSharedSpot(token: pending.token, action: pending.action)
+            self.shareImporting = false
+            self.processPendingShareIfNeeded()
+        }
+    }
+
+    private func importSharedSpot(token: String, action: String?) async {
+        if MembershipStore.shared.isMember {
+            await importShareForMember(token: token, action: action)
+        } else {
+            await importShareLocally(token: token, action: action)
+        }
+    }
+
+    private func importShareForMember(token: String, action: String?) async {
+        do {
+            let resp = try await APIClient.shared.importShareCloud(token: token)
+            await SyncService.shared.syncNow()
+            applySyncResult()
+            var target: Spot?
+            if let uuid = resp.spotUuid, !uuid.isEmpty {
+                target = spots.first { $0.uuid == uuid }
+            }
+            if target == nil, let sid = resp.spotId, sid > 0 {
+                target = spots.first { $0.id == sid }
+            }
+            if target == nil {
+                await loadSpots()
+                if let uuid = resp.spotUuid, !uuid.isEmpty {
+                    target = spots.first { $0.uuid == uuid }
+                } else if let sid = resp.spotId, sid > 0 {
+                    target = spots.first { $0.id == sid }
+                }
+            }
+            if resp.duplicate == true {
+                showToast("该钓点已在你的相册中")
+            } else {
+                showToast("已添加到相册")
+            }
+            if let target {
+                if resp.duplicate != true { markFreshSpot(target.key) }
+                openImportedSpot(target, action: action)
+            }
+        } catch {
+            DebugLog.warn("分享导入（会员）失败 token=\(token) err=\(error.localizedDescription)")
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func importShareLocally(token: String, action: String?) async {
+        guard let accId = account?.id else {
+            pendingShare = (token, action)
+            return
+        }
+        let mapKey = "fs_importedShares_\(accId)"
+        do {
+            let payload = try await APIClient.shared.getShareImport(token: token)
+            guard let info = payload.spot else {
+                showToast("分享内容不存在")
+                return
+            }
+            if let uuid = importedShareMap(mapKey)[token],
+               let existing = spots.first(where: { $0.uuid == uuid }) {
+                showToast("该钓点已在你的相册中")
+                openImportedSpot(existing, action: action)
+                return
+            }
+            let name = (info.name ?? "未命名钓点").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lat: Double? = (info.lat ?? 0) == 0 ? nil : info.lat
+            let lng: Double? = (info.lng ?? 0) == 0 ? nil : info.lng
+            if let la = lat, let ln = lng,
+               let existing = spots.first(where: {
+                   $0.name == name && abs(($0.lat ?? 999) - la) <= 0.002
+                       && abs(($0.lng ?? 999) - ln) <= 0.002
+               }) {
+                recordImportedShare(mapKey, token: token, spotUuid: existing.uuid ?? "")
+                showToast("该钓点已在你的相册中")
+                openImportedSpot(existing, action: action)
+                return
+            }
+
+            let allMedia = info.media ?? []
+            let ready = allMedia.filter { m in
+                let isVideo = (m.kind ?? "photo") == "video"
+                guard (m.status ?? "") == "ready" else { return false }
+                if isVideo { return !(m.play_key ?? "").isEmpty }
+                let view = nonEmpty(m.view_key) ?? nonEmpty(m.thumb_key) ?? ""
+                return !view.isEmpty
+            }
+            if !allMedia.isEmpty && ready.isEmpty {
+                showToast("分享素材还在处理中，请稍后再试")
+                return
+            }
+
+            let kind: String? = (lat == nil || lng == nil) ? SpotRules.noGpsKind : info.kind
+            let spotUuid = SyncService.shared.localCreateSpot(
+                name: name.isEmpty ? "未命名钓点" : name,
+                lat: lat, lng: lng,
+                place: info.place ?? "", note: info.note ?? "",
+                species: SpeciesRules.normalize(info.species ?? []),
+                kind: kind)
+            var added: [(uuid: String, url: URL, isVideo: Bool)] = []
+            for m in ready {
+                let isVideo = (m.kind ?? "photo") == "video"
+                let key: String
+                if isVideo {
+                    key = nonEmpty(m.play_key) ?? nonEmpty(m.storage_key) ?? ""
+                } else {
+                    key = nonEmpty(m.view_key) ?? nonEmpty(m.thumb_key)
+                        ?? nonEmpty(m.storage_key) ?? ""
+                }
+                guard !key.isEmpty else { continue }
+                let tmp = try await APIClient.shared.shareFileDownload(token: token, key: key)
+                let mediaUuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                let ext: String
+                if isVideo {
+                    ext = "mp4"
+                } else {
+                    let e = (key as NSString).pathExtension.lowercased()
+                    ext = (e == "png" || e == "webp" || e == "jpeg") ? e : "jpg"
+                }
+                guard let stored = OriginalStore.adoptLocal(source: tmp, mediaUuid: mediaUuid,
+                                                             ext: ext, isVideo: isVideo) else {
+                    try? FileManager.default.removeItem(at: tmp)
+                    continue
+                }
+                _ = SyncService.shared.addLocalMedia(
+                    spotUuid: spotUuid, mediaUuid: mediaUuid,
+                    kind: isVideo ? "video" : "photo",
+                    title: m.title ?? "",
+                    shotAt: nil,
+                    lat: m.lat ?? lat, lng: m.lng ?? lng,
+                    species: SpeciesRules.normalize(m.species ?? []),
+                    note: m.note, duration: m.duration, star: m.star ?? 0,
+                    shotText: m.shot_at)
+                added.append((mediaUuid, stored, isVideo))
+            }
+            if !ready.isEmpty && added.isEmpty {
+                _ = SyncService.shared.localDeleteSpot(uuid: spotUuid)
+                applySyncResult()
+                showToast("分享素材下载失败，请稍后重试")
+                return
+            }
+            recordImportedShare(mapKey, token: token, spotUuid: spotUuid)
+            markFreshSpot(spotUuid)
+            refreshLocalMedia()
+            showToast("已添加到相册")
+            if let s = spots.first(where: { $0.uuid == spotUuid }) {
+                openImportedSpot(s, action: action)
+            }
+            if !added.isEmpty {
+                for item in added {
+                    Task { @MainActor [weak self] in
+                        let poster = await LocalPreview.makePoster(mediaUuid: item.uuid,
+                                                                   fileURL: item.url,
+                                                                   isVideo: item.isVideo)
+                        guard poster != nil else { return }
+                        self?.refreshLocalMedia()
+                    }
+                }
+            }
+        } catch {
+            DebugLog.warn("分享导入（本地）失败 token=\(token) err=\(error.localizedDescription)")
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func openImportedSpot(_ spot: Spot, action: String?) {
+        if action == "locate" || action == "nav", spot.coordinate != nil {
+            openedSpot = nil
+            focusSpotKey = spot.key
+            tab = .map
+        } else {
+            tab = .album
+            openedSpot = spot
+        }
+    }
+
+    private func nonEmpty(_ s: String?) -> String? {
+        let t = s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? nil : t
+    }
+
+    private func importedShareMap(_ key: String) -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+    }
+
+    private func recordImportedShare(_ key: String, token: String, spotUuid: String) {
+        guard !spotUuid.isEmpty else { return }
+        var map = importedShareMap(key)
+        if map.count >= 200 {
+            // 只保留最近约 100 条，避免 UserDefaults 无限增长
+            for k in map.keys.prefix(map.count - 100) { map.removeValue(forKey: k) }
+        }
+        map[token] = spotUuid
+        UserDefaults.standard.set(map, forKey: key)
     }
 
     // MARK: - 提示

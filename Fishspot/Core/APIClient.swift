@@ -354,9 +354,161 @@ final class APIClient {
         return try decode(try await send(req))
     }
 
-    /// 生成钓点相册的公开分享链接（24 小时有效）。
+    /// 生成钓点相册的公开分享链接（24 小时有效，兼容旧接口）。
     func createSpotShare(spotId: Int) async throws -> SpotShareLink {
         try await postNoBody("/api/spots/\(spotId)/share")
+    }
+
+    /// 创建公开分享：轻量快照 + 素材状态立即返回，不等素材转换/上传。
+    /// `spotId` 为 nil 时（非会员本地相册）由 `spot` 快照生成；`media` 按展示顺序传入。
+    func createShare(spotId: Int?, spot: [String: Any], media: [[String: Any]]) async throws -> ShareCreateResponse {
+        var body: [String: Any] = ["media": media]
+        if let spotId, spotId > 0 {
+            body["spotId"] = spotId
+        } else {
+            body["spot"] = spot
+        }
+        return try await post("/api/shares", json: body)
+    }
+
+    /// 分享页占位封面：先上传低清 JPEG，让公开页在素材转换期间显示模糊图。
+    func uploadSharePoster(token: String, uid: String, fileURL: URL) async throws {
+        let path = "/api/shares/\(token)/media/\(uid)/poster"
+        _ = try await uploadMultipart(path: path,
+                                      fileField: "file",
+                                      fileURL: fileURL,
+                                      fileName: "poster.jpg",
+                                      mimeType: "image/jpeg",
+                                      timeout: 120)
+    }
+
+    /// 上传已转好的兼容素材（照片 JPEG / 视频 H.264 MP4）。
+    func uploadShareMedia(token: String, uid: String, fileURL: URL, isVideo: Bool) async throws {
+        let path = "/api/shares/\(token)/media/\(uid)"
+        _ = try await uploadMultipart(path: path,
+                                      fileField: "file",
+                                      fileURL: fileURL,
+                                      fileName: isVideo ? "share.mp4" : "share.jpg",
+                                      mimeType: isVideo ? "video/mp4" : "image/jpeg",
+                                      timeout: 600)
+    }
+
+    /// 会员打开分享：云端直接复制该钓点到自己的相册（服务端负责去重）。
+    func importShareCloud(token: String) async throws -> ShareCloudImportResponse {
+        try await postNoBody("/api/share/\(token)/import")
+    }
+
+    /// 打开分享前读取私有导入数据（含坐标与兼容版素材 key）。
+    func getShareImport(token: String) async throws -> ShareImportPayload {
+        try await get("/api/share/\(token)/import")
+    }
+
+    /// 未登录也能下载分享素材（公开 token 签名 `?s=`），用于非会员本地导入。
+    func shareFileDownload(token: String, key: String, attempts: Int = 2,
+                           onProgress: ((Double) -> Void)? = nil) async throws -> URL {
+        guard let p = uploadsPath(key) else { throw APIError.server("素材地址无效") }
+        let full: String
+        if p.hasPrefix("http") {
+            full = p + (p.contains("?") ? "&" : "?") + "s=" + token
+        } else {
+            full = p + (p.contains("?") ? "&" : "?") + "s=" + token
+        }
+        guard let url = URL(string: full, relativeTo: base)?.absoluteURL else {
+            throw APIError.network("地址错误")
+        }
+        var lastError: Error = APIError.network("素材下载失败")
+        for i in 0..<max(1, attempts) {
+            do {
+                let (tmp, response) = try await ProgressDownload.run(url: url, onProgress: onProgress)
+                guard let http = response as? HTTPURLResponse else { return tmp }
+                if http.statusCode == 200 { return tmp }
+                try? FileManager.default.removeItem(at: tmp)
+                if http.statusCode == 404 || http.statusCode == 403 {
+                    throw APIError.server("分享素材已失效")
+                }
+                lastError = APIError.server("素材下载失败（\(http.statusCode)）")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let e as APIError {
+                throw e
+            } catch {
+                lastError = APIError.network("网络错误：\(error.localizedDescription)")
+                if i < attempts - 1 {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+            }
+        }
+        throw lastError
+    }
+
+    /// 用临时文件做 multipart body 再走 `upload(fromFile:)`：大视频不整段进内存。
+    private func uploadMultipart(path: String, fileField: String, fileURL: URL,
+                                 fileName: String, mimeType: String,
+                                 timeout: TimeInterval) async throws -> Data {
+        let boundary = "----FishspotBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let head = "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(fileName)\"\r\n"
+            + "Content-Type: \(mimeType)\r\n\r\n"
+        let tail = "\r\n--\(boundary)--\r\n"
+        let bodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fs-share-body-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: bodyURL.path, contents: nil)
+        guard let out = try? FileHandle(forWritingTo: bodyURL) else {
+            throw APIError.network("无法创建临时上传文件")
+        }
+        do {
+            try out.write(contentsOf: Data(head.utf8))
+            let input = try FileHandle(forReadingFrom: fileURL)
+            defer { try? input.close() }
+            while true {
+                let chunk = try input.read(upToCount: 1024 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                try out.write(contentsOf: chunk)
+            }
+            try out.write(contentsOf: Data(tail.utf8))
+            try out.close()
+        } catch {
+            try? out.close()
+            try? FileManager.default.removeItem(at: bodyURL)
+            throw APIError.network("读取素材失败：\(error.localizedDescription)")
+        }
+        defer { try? FileManager.default.removeItem(at: bodyURL) }
+
+        var req = URLRequest(url: url(path))
+        req.httpMethod = "POST"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = timeout
+        if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+
+        var lastError: Error = APIError.network("上传失败，请稍后再试")
+        for i in 0..<3 {
+            if i > 0 { try? await Task.sleep(nanoseconds: UInt64(700_000_000 * i)) }
+            do {
+                let (data, response) = try await session.upload(for: req, fromFile: bodyURL)
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError.network("上传响应异常")
+                }
+                if http.statusCode == 200 { return data }
+                if http.statusCode >= 500 {
+                    lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
+                    continue
+                }
+                let authed = true
+                throw classify(data, code: http.statusCode, authed: authed)
+            } catch let e as URLError {
+                if e.code == .cancelled { throw CancellationError() }
+                lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
+                if i == 2 { throw lastError }
+            } catch let e as APIError {
+                throw e
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = APIError.network(error.localizedDescription)
+                if i == 2 { throw lastError }
+            }
+        }
+        throw lastError
     }
 
     func patch<T: Decodable>(_ path: String, json: [String: Any]) async throws -> T {

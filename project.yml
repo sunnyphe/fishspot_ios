@@ -7,8 +7,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.24"
-    CURRENT_PROJECT_VERSION: "100"
+    MARKETING_VERSION: "1.10.25"
+    CURRENT_PROJECT_VERSION: "101"
     SWIFT_VERSION: "5.0"
 targets:
   Fishspot:
@@ -34,6 +34,10 @@ targets:
         CFBundleDisplayName: 小包钓点
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.pheapp.fishspot
+            CFBundleURLSchemes:
+              - fishspot
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:

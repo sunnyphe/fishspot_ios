@@ -13,16 +13,22 @@ struct ProfileTabView: View {
     @AppStorage(DebugLog.enabledKey) private var debugLogUpload = true
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                profileHead
-                menu
-                footer
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 18) {
+                    profileHead
+                    menu
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            // 底部标签栏占住底部，留足滚动余量
-            .padding(.bottom, 76)
+            // 版本/协议/标语固定在页面底部（标签栏上方）
+            footer
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 55)
         }
         .background(Theme.bg.ignoresSafeArea())
         .sheet(item: $legalDoc) { doc in

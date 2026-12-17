@@ -31,6 +31,69 @@ struct SpotShareLink: Decodable {
     let expiresIn: Int?
 }
 
+/// `POST /api/shares` 的返回：轻量分享先返回链接与素材状态，
+/// `pending` 的素材由 App 在后台转换/上传，分享页轮询后自动从模糊占位切到兼容版。
+struct ShareCreateResponse: Decodable {
+    let ok: Bool?
+    let token: String
+    let url: String
+    let expiresAt: Int?
+    let expiresIn: Int?
+    let media: [ShareCreateMedia]?
+}
+
+struct ShareCreateMedia: Decodable {
+    let uid: String
+    let kind: String?
+    let status: String?
+}
+
+/// `POST /api/share/{token}/import`（会员云端导入）的返回
+struct ShareCloudImportResponse: Decodable {
+    let ok: Bool?
+    let duplicate: Bool?
+    let spotId: Int?
+    let spotUuid: String?
+    let mediaCount: Int?
+}
+
+/// `GET /api/share/{token}/import`（App 私有导入数据，含坐标与素材原始兼容版 key）
+struct ShareImportPayload: Decodable {
+    struct ShareImportMedia: Decodable {
+        let uid: String?
+        let kind: String?
+        let title: String?
+        let shot_at: String?
+        let lat: Double?
+        let lng: Double?
+        let species: [String]?
+        let note: String?
+        let duration: String?
+        let star: Int?
+        let status: String?
+        let storage_key: String?
+        let thumb_key: String?
+        let view_key: String?
+        let poster_key: String?
+        let play_key: String?
+    }
+    struct SpotInfo: Decodable {
+        let name: String?
+        let lat: Double?
+        let lng: Double?
+        let place: String?
+        let note: String?
+        let species: [String]?
+        let kind: String?
+        let media: [ShareImportMedia]?
+    }
+    let ok: Bool?
+    let token: String?
+    let owner: String?
+    let expiresAt: Int?
+    let spot: SpotInfo?
+}
+
 struct SmsSendResponse: Codable {
     let ok: Bool?
     let ttl: Int?

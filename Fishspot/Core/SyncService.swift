@@ -471,15 +471,22 @@ final class SyncService: ObservableObject {
     var onSpotsChanged: (() -> Void)?
 
     @discardableResult
-    func localCreateSpot(name: String, lat: Double, lng: Double, place: String = "",
-                         note: String = "") -> String {
+    func localCreateSpot(name: String, lat: Double?, lng: Double?, place: String = "",
+                         note: String = "", species: [String] = [],
+                         kind: String? = nil) -> String {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, place: place,
-                            note: note, updatedTs: nowMs(),
-                            local: localOnly ? true : nil)
+                            note: note, species: species, updatedTs: nowMs(),
+                            kind: kind, local: localOnly ? true : nil)
         snapshot.spots.append(spot)
-        enqueue(entity: "spot", op: "create", uuid: uuid,
-                fields: ["name": name, "lat": lat, "lng": lng, "place": place, "note": note])
+        var fields: [String: Any] = ["name": name, "place": place, "note": note]
+        if let lat, let lng {
+            fields["lat"] = lat
+            fields["lng"] = lng
+        }
+        if !species.isEmpty { fields["species"] = species }
+        if let kind, !kind.isEmpty { fields["kind"] = kind }
+        enqueue(entity: "spot", op: "create", uuid: uuid, fields: fields)
         persist()
         spots = derive()
         return uuid
@@ -597,9 +604,13 @@ final class SyncService: ObservableObject {
     /// derive 后与云端素材一样走 MediaItem 渲染、编辑、删除。
     @discardableResult
     func addLocalMedia(spotUuid: String, mediaUuid: String, kind: String, title: String,
-                       shotAt: Date?, lat: Double?, lng: Double?) -> [Spot] {
+                       shotAt: Date?, lat: Double?, lng: Double?,
+                       species: [String] = [], note: String? = nil,
+                       duration: String? = nil, star: Int = 0,
+                       shotText: String? = nil) -> [Spot] {
         guard !spotUuid.isEmpty, !mediaUuid.isEmpty else { return spots }
-        let stamp = shotAt.map { SyncService.stampText($0) }
+        let given = shotText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stamp = given.isEmpty ? shotAt.map { SyncService.stampText($0) } : given
         let plain = SyncService.plainTitle(title, fallback: stamp ?? SyncService.stampText(Date()))
         if let i = snapshot.media.firstIndex(where: { $0.uuid == mediaUuid }) {
             snapshot.media[i].isDeleted = false
@@ -609,13 +620,18 @@ final class SyncService: ObservableObject {
             snapshot.media[i].shotAt = stamp
             snapshot.media[i].lat = lat
             snapshot.media[i].lng = lng
+            snapshot.media[i].species = species
+            snapshot.media[i].note = note
+            snapshot.media[i].duration = duration
+            snapshot.media[i].star = star
             snapshot.media[i].updatedTs = nowMs()
             snapshot.media[i].playStatus = "local"
             snapshot.media[i].local = true
         } else {
             snapshot.media.append(SyncMedia(
                 uuid: mediaUuid, spotUuid: spotUuid, kind: kind, title: plain,
-                shotAt: stamp, lat: lat, lng: lng, playStatus: "local",
+                shotAt: stamp, lat: lat, lng: lng, species: species, note: note,
+                duration: duration, star: star, playStatus: "local",
                 updatedTs: nowMs(), local: true))
         }
         if let si = snapshot.spots.firstIndex(where: { $0.uuid == spotUuid }) {

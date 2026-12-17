@@ -21,7 +21,6 @@ struct SpotDetailView: View {
     /// 分享面板：分享 24 小时公开链接（微信 / 钉钉 / QQ 等打开后展示分享页）
     @State private var sharePayload: SharePayload?
     @State private var sharePreparing = false
-    @State private var showShareConsent = false
     /// 「原图」的加载状态：先保留压缩版，按微信的做法在图上转圈报百分比，
     /// 下完再淡入原图；失败时按钮变成「重试」。
     @State private var originalState: OriginalState = .idle
@@ -62,14 +61,6 @@ struct SpotDetailView: View {
         }
         .sheet(item: $sharePayload) { payload in
             ActivityShareSheet(items: payload.items)
-        }
-        .confirmationDialog("生成分享链接？", isPresented: $showShareConsent, titleVisibility: .visible) {
-            Button("同意并分享") {
-                Task { await prepareShare() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("分享后将生成公开链接，该钓点相册及其中的照片/视频在 24 小时内对任何获得链接的人可见。")
         }
         .confirmationDialog("删除后不可恢复，确定删除「\(spot.name)」整个相册？",
                             isPresented: $confirmDeleteSpot,
@@ -201,11 +192,7 @@ struct SpotDetailView: View {
             Menu {
                 Button {
                     guard !sharePreparing else { return }
-                    if SyncService.shared.localOnly {
-                        app.showToast("开通会员后可使用云端同步与分享")
-                        return
-                    }
-                    showShareConsent = true
+                    Task { await prepareShare() }
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                 }
@@ -1122,27 +1109,17 @@ struct SpotDetailView: View {
 
     // MARK: - 分享钓点
 
-    /// 用户已确认公开分享后，向服务端申请 24 小时有效的公开链接，再交给系统分享面板。
+    /// 直接生成 24 小时有效的公开分享链接，立即交给系统分享面板；
+    /// 素材的兼容格式转换与上传在后台异步完成，会员云端素材直接引用。
     @MainActor
     private func prepareShare() async {
         guard !sharePreparing else { return }
-        if SyncService.shared.localOnly {
-            app.showToast("开通会员后可使用云端同步与分享")
-            return
-        }
-        guard spot.id > 0 else {
-            app.showToast("该相册尚未同步到云端，请稍后再分享")
-            return
-        }
         sharePreparing = true
         defer { sharePreparing = false }
 
         do {
-            let link = try await APIClient.shared.createSpotShare(spotId: spot.id)
-            guard let url = URL(string: link.url), !link.url.isEmpty else {
-                app.showToast("分享链接生成失败，请稍后重试")
-                return
-            }
+            let url = try await ShareManager.shared.createShare(
+                spot: spot, isMember: MembershipStore.shared.isMember)
             sharePayload = SharePayload(items: [url])
         } catch {
             app.showToast(error.localizedDescription)

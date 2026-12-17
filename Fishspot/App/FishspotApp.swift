@@ -33,14 +33,14 @@ struct FishspotApp: App {
     }
 }
 
-/// 启动等待页：只有图标，缓慢呼吸（放大 + 透明度），不显示文字和转圈
+/// 启动等待页：橙色背景品牌图标，缓慢呼吸（放大 + 透明度），不显示文字和转圈
 struct BootSplash: View {
     @State private var breathing = false
 
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
-            Image("BrandMark")
+            Image("BrandIcon")
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
@@ -74,6 +74,9 @@ struct RootView: View {
                 MainView()
             }
         }
+        .onOpenURL { url in
+            app.handleIncomingURL(url)
+        }
         .onChange(of: scenePhase) { phase in
             // 断点续传的命门：进后台先把手上的分片传完就停，
             // 回前台立刻重新排队，所以「划掉 App 再进来」也能接着传。
@@ -84,6 +87,8 @@ struct RootView: View {
                     await MembershipStore.shared.refreshEntitlements()
                 }
                 UploadManager.shared.resumeFromBackground()
+                ShareManager.shared.resumeFromBackground()
+                app.processPendingShareIfNeeded()
             case .background:
                 DebugLog.info("App 进入后台")
                 DebugLog.shared.flushNow()
