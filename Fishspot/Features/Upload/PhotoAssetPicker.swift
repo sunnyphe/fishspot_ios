@@ -797,9 +797,9 @@ struct PhotoPickerView: UIViewRepresentable {
             let model = parent.model
             let count = model.assets.count
             guard count > 0 else { return }
-            let anchor = min(max(0, anchor), count - 1)
-            let r0 = anchor / columnCount
-            let c0 = anchor % columnCount
+            let anchorIdx = min(max(0, anchor), count - 1)
+            let r0 = anchorIdx / columnCount
+            let c0 = anchorIdx % columnCount
             let r1 = target / columnCount
             let c1 = target % columnCount
             let rowMin = min(r0, r1), rowMax = max(r0, r1)
