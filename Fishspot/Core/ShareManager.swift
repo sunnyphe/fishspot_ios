@@ -9,7 +9,7 @@ struct ShareUploadTask: Codable, Identifiable, Equatable {
     let token: String
     let uid: String
     let kind: String
-    let sourcePath: String
+    var sourcePath: String
     var posterPath: String? = nil
     var posterDone: Bool = false
     var posterAttempts: Int = 0
@@ -522,7 +522,7 @@ enum ShareConversion {
             session.outputFileType = .mp4
             session.shouldOptimizeForNetworkUse = true
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously { cont.resume() }
+                session.exportAsynchronously { cont.resume(returning: ()) }
             }
             if session.status == .completed, FileManager.default.fileExists(atPath: destination.path) {
                 return
