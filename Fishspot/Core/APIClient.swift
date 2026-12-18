@@ -30,8 +30,15 @@ private struct ErrorBody: Decodable {
 final class APIClient {
     static let shared = APIClient()
 
-    /// 生产地址；测试时可改成本机/直连域名
-    let base = URL(string: "https://fishspot.pheapp.com")!
+    /// 服务地址由构建目标写入 Info.plist：
+    /// - 生产版（Fishspot）：https://xiaobaodiaodian.xiaobaodiaoyu.cn
+    /// - 测试版（FishspotTest）：https://fishspot.pheapp.com
+    let base: URL = {
+        let fallback = "https://xiaobaodiaodian.xiaobaodiaoyu.cn"
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "FS_API_BASE") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return URL(string: raw.isEmpty ? fallback : raw) ?? URL(string: fallback)!
+    }()
     var token: String?
     var mediaToken: String?
 

@@ -19,7 +19,6 @@ jobs:
     name: xcodebuild (unsigned)
     runs-on: macos-15
     env:
-      APP_NAME: Fishspot
       XCODEGEN_VERSION: 2.43.0
     steps:
       - uses: actions/checkout@v4
@@ -43,46 +42,52 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      - name: Archive (code signing disabled)
+      - name: Archive production & test targets (code signing disabled)
         run: |
-          set -o pipefail
-          xcodebuild \
-            -project Fishspot.xcodeproj \
-            -scheme Fishspot \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/Fishspot.xcarchive \
-            MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            ENABLE_BITCODE=NO \
-            -quiet \
-            archive
+          set -euo pipefail
+          for TARGET in Fishspot FishspotTest; do
+            echo "=== 归档 ${TARGET} ==="
+            xcodebuild \
+              -project Fishspot.xcodeproj \
+              -scheme "$TARGET" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -archivePath "build/${TARGET}.xcarchive" \
+              MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
+              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              ENABLE_BITCODE=NO \
+              -quiet \
+              archive
+            APP="build/${TARGET}.xcarchive/Products/Applications/${TARGET}.app"
+            test -d "$APP" || { echo "找不到 ${TARGET}.app"; exit 1; }
+            if codesign -dv "$APP" 2>&1 | grep -q "Authority=Apple"; then
+              echo "意外：${TARGET} 产物带有签名"; exit 1
+            fi
+            echo "未签名确认（${TARGET}）：$(codesign -dv "$APP" 2>&1 | head -3)"
+            echo "Bundle ID: $(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+            echo "API 地址: $(plutil -extract FS_API_BASE raw "$APP/Info.plist")"
+          done
 
-      - name: Verify signature is absent
-        run: |
-          APP="build/Fishspot.xcarchive/Products/Applications/Fishspot.app"
-          test -d "$APP" || { echo "找不到 Fishspot.app"; exit 1; }
-          if codesign -dv "$APP" 2>&1 | grep -q "Authority=Apple"; then
-            echo "意外：产物带有签名"; exit 1
-          fi
-          echo "未签名确认：$(codesign -dv "$APP" 2>&1 | head -3)"
-
-      - name: Package IPA
+      - name: Package IPAs
         id: pack
         run: |
+          set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
-          NAME="Fishspot-iOS-v${V}-unsigned.ipa"
-          mkdir -p dist/Payload
-          cp -R "build/Fishspot.xcarchive/Products/Applications/Fishspot.app" dist/Payload/
-          cd dist
-          zip -qry "$NAME" Payload
-          rm -rf Payload
-          ls -lh
-          echo "ipa=$NAME" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          for TARGET in Fishspot FishspotTest; do
+            rm -rf dist/Payload
+            mkdir -p dist/Payload
+            cp -R "build/${TARGET}.xcarchive/Products/Applications/${TARGET}.app" dist/Payload/
+            NAME="${TARGET}-iOS-v${V}-unsigned.ipa"
+            (cd dist && zip -qry "$NAME" Payload)
+            rm -rf dist/Payload
+          done
+          ls -lh dist
+          echo "ipa=dist/Fishspot-iOS-v${V}-unsigned.ipa" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -92,7 +97,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Attach IPA to release
+      - name: Attach IPAs to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
@@ -103,5 +108,8 @@ jobs:
 
             未签名 IPA，由 GitHub Actions 在 macOS 运行器上用 `xcodebuild` 构建
             （`CODE_SIGNING_ALLOWED=NO`），仅供开发与内测验证。
+
+            - `Fishspot-iOS-v${{ steps.ver.outputs.version }}-unsigned.ipa`：生产版（小包钓点，`com.pheapp.fishspot`，连接生产环境）
+            - `FishspotTest-iOS-v${{ steps.ver.outputs.version }}-unsigned.ipa`：测试版（小包钓点测试，`com.pheapp.fishspot.test`，连接测试环境，logo 带「测试」）
 
             安装方式见仓库 README 的「如何安装未签名 IPA」。

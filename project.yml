@@ -7,8 +7,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.26"
-    CURRENT_PROJECT_VERSION: "102"
+    MARKETING_VERSION: "1.10.27"
+    CURRENT_PROJECT_VERSION: "103"
     SWIFT_VERSION: "5.0"
 targets:
   Fishspot:
@@ -34,10 +34,63 @@ targets:
         CFBundleDisplayName: 小包钓点
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        FS_API_BASE: https://xiaobaodiaodian.xiaobaodiaoyu.cn
+        FS_URL_SCHEME: fishspot
+        FS_APP_VARIANT: production
         CFBundleURLTypes:
           - CFBundleURLName: com.pheapp.fishspot
             CFBundleURLSchemes:
               - fishspot
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIUserInterfaceStyle: Light
+        NSPhotoLibraryUsageDescription: 选择照片或视频导入你的钓点相册，并读取拍摄位置用于生成钓点。
+        NSCameraUsageDescription: 拍照添加钓点照片或视频。
+        NSMicrophoneUsageDescription: 录制钓点视频时录制声音。
+        NSLocationWhenInUseUsageDescription: 在地图上标出你的位置，方便查看附近钓点。
+        NSFaceIDUsageDescription: 使用面容 ID 快速登录你的账号。
+        LSApplicationQueriesSchemes:
+          - iosamap
+          - baidumap
+          - qqmap
+          - comgooglemaps
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+        ITSAppUsesNonExemptEncryption: false
+  FishspotTest:
+    type: application
+    platform: iOS
+    sources:
+      - path: Fishspot
+        excludes:
+          - "Info.plist"
+          - "Resources/Assets.xcassets"
+      - path: FishspotTest/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pheapp.fishspot.test
+        PRODUCT_NAME: FishspotTest
+        INFOPLIST_FILE: FishspotTest/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: "NO"
+        ENABLE_BITCODE: "NO"
+    info:
+      path: FishspotTest/Info.plist
+      properties:
+        CFBundleDisplayName: 小包钓点测试
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        FS_API_BASE: https://fishspot.pheapp.com
+        FS_URL_SCHEME: fishspot-test
+        FS_APP_VARIANT: test
+        CFBundleURLTypes:
+          - CFBundleURLName: com.pheapp.fishspot.test
+            CFBundleURLSchemes:
+              - fishspot-test
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:
@@ -61,6 +114,14 @@ schemes:
     build:
       targets:
         Fishspot: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  FishspotTest:
+    build:
+      targets:
+        FishspotTest: all
     run:
       config: Debug
     archive:

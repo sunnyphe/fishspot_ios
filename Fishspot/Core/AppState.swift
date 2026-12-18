@@ -691,11 +691,16 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - 分享深链导入（fishspot://share/<token>）
+    // MARK: - 分享深链导入（fishspot://share/<token>，测试版为 fishspot-test://）
 
     /// 分享页点「在app里打开」/ 定位 / 导航时通过自定义 scheme 唤起 App。
+    /// 生产版与测试版各自注册不同的 scheme（Info.plist 的 FS_URL_SCHEME），互不串台。
     func handleIncomingURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "fishspot" else { return }
+        let rawScheme = (Bundle.main.object(forInfoDictionaryKey: "FS_URL_SCHEME") as? String ?? "fishspot")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let expected = rawScheme.isEmpty ? "fishspot" : rawScheme
+        guard url.scheme?.lowercased() == expected else { return }
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let host = (comps?.host ?? "").lowercased()
         let parts = (comps?.path ?? "").split(separator: "/").map(String.init)

@@ -17,7 +17,6 @@ jobs:
     name: Archive & upload to TestFlight
     runs-on: macos-15
     env:
-      APP_NAME: Fishspot
       XCODEGEN_VERSION: 2.43.0
     steps:
       - name: Check App Store Connect secrets
@@ -135,40 +134,70 @@ jobs:
           })().catch((err) => { console.log("::warning::清理签名证书异常", String(err)); });
           JS
 
-      - name: Archive (automatic signing)
+      - name: Check test App Store Connect record
+        id: apps
         if: steps.cfg.outputs.enabled == 'true'
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          set -o pipefail
-          xcodebuild \
-            -project Fishspot.xcodeproj \
-            -scheme Fishspot \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/Fishspot.xcarchive \
-            MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
-            ENABLE_BITCODE=NO \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            archive
+          node <<'JS'
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const keyId = (process.env.ASC_KEY_ID || "").trim();
+          const issuerId = (process.env.ASC_ISSUER_ID || "").trim();
+          const key = process.env.ASC_PRIVATE_KEY || "";
+          function b64url(input) { return Buffer.from(input).toString("base64url"); }
+          function makeToken() {
+            const now = Math.floor(Date.now() / 1000);
+            const header = b64url(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }));
+            const payload = b64url(JSON.stringify({ iss: issuerId, iat: now, exp: now + 600, aud: "appstoreconnect-v1" }));
+            const data = `${header}.${payload}`;
+            const sig = crypto.sign("sha256", Buffer.from(data), { key, dsaEncoding: "ieee-p1363" });
+            return `${data}.${b64url(sig)}`;
+          }
+          async function api(path) {
+            const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+              headers: { Authorization: `Bearer ${makeToken()}`, "Content-Type": "application/json" },
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch (_) {}
+            return { status: res.status, json, text };
+          }
+          (async () => {
+            let enabled = false;
+            try {
+              const bundleId = "com.pheapp.fishspot.test";
+              const r = await api(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=10`);
+              if (r.status >= 400) {
+                console.log(`::warning::查询测试版 App 记录失败 ${r.status}: ${r.text.slice(0, 200)}`);
+              } else {
+                enabled = (r.json?.data || []).some((a) => (a.attributes?.bundleId || "") === bundleId);
+                if (enabled) {
+                  console.log("已找到测试版 App 记录：com.pheapp.fishspot.test");
+                } else {
+                  console.log("::warning::App Store Connect 中没有 com.pheapp.fishspot.test 的 App 记录，本次跳过测试版 TestFlight 上传（请在 App Store Connect 新建该 Bundle ID 的 App 后重新运行）。");
+                }
+              }
+            } catch (err) {
+              console.log("::warning::查询测试版 App 记录异常：" + String(err));
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `test_enabled=${enabled ? "true" : "false"}\n`);
+          })();
+          JS
 
-      - name: Export and upload to TestFlight
+      - name: Archive and upload apps to TestFlight
         if: steps.cfg.outputs.enabled == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEST_APP_READY: ${{ steps.apps.outputs.test_enabled }}
         run: |
           set -euo pipefail
+          mkdir -p build
           python3 - <<'PY'
           import os, plistlib
           opts = {
@@ -183,12 +212,44 @@ jobs:
               plistlib.dump(opts, f)
           print("ExportOptions:", opts)
           PY
-          xcodebuild \
-            -exportArchive \
-            -archivePath build/Fishspot.xcarchive \
-            -exportOptionsPlist build/ExportOptions.plist \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          upload_app() {
+            local TARGET="$1"
+            echo "=== Archive & upload ${TARGET} ==="
+            xcodebuild \
+              -project Fishspot.xcodeproj \
+              -scheme "$TARGET" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -archivePath "build/${TARGET}.xcarchive" \
+              MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
+              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+              CODE_SIGN_STYLE=Automatic \
+              ENABLE_BITCODE=NO \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+              archive
+            xcodebuild \
+              -exportArchive \
+              -archivePath "build/${TARGET}.xcarchive" \
+              -exportOptionsPlist build/ExportOptions.plist \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          }
+
+          upload_app Fishspot
+          echo "- 生产版 小包钓点（com.pheapp.fishspot）已提交 TestFlight" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${TEST_APP_READY:-false}" = "true" ]; then
+            upload_app FishspotTest
+            echo "- 测试版 小包钓点测试（com.pheapp.fishspot.test）已提交 TestFlight" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 测试版 小包钓点测试：未提交 TestFlight（App Store Connect 尚无 com.pheapp.fishspot.test 的 App 记录；新建后下次构建自动上传）" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "已提交到 App Store Connect，等待处理完成后会出现在 TestFlight。" >> "$GITHUB_STEP_SUMMARY"

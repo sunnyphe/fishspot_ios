@@ -1,9 +1,16 @@
 # 小包钓点 iOS
 
-「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`），
-数据直接走线上接口 `https://fishspot.pheapp.com`。
+「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.10.26**（`MARKETING_VERSION = 1.10.26`）
+- 版本：**v1.10.27**（`MARKETING_VERSION = 1.10.27`）
+- 双版本（v1.10.27 起）：
+  - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
+    接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
+  - **测试版** `FishspotTest`：显示名「小包钓点测试」，Bundle ID `com.pheapp.fishspot.test`，
+    接口 `https://fishspot.pheapp.com`，深链 `fishspot-test://`，
+    App 图标 / 启动图 / 登录 logo 均带「测试」字样
+  - 两版可同时安装在同一台 iPhone 上，本地数据与账号登录态互相隔离；
+    接口地址与深链 scheme 由各自 `Info.plist`（`FS_API_BASE` / `FS_URL_SCHEME`）配置
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -23,20 +30,22 @@ Fishspot/
 │  ├─ Upload/      导入素材选择器（滑动多选/已导入去重）、逐条处理清单、断点续传队列
 │  ├─ Camera/      极简拍照/摄像与「拍照添加」钓点页
 │  └─ Profile/     账号、会员、同步队列、本地缓存、调试日志
-└─ Resources/      AppIcon、品牌图、协议 HTML
-project.yml        XcodeGen 工程描述（生成 Fishspot.xcodeproj）
+├─ Resources/      生产版 AppIcon、品牌图、协议 HTML
+└─ FishspotTest/Resources/  测试版资源（带「测试」字样的 AppIcon、BrandIcon、BrandLogo、BrandMark）
+project.yml        XcodeGen 工程描述（生成 Fishspot.xcodeproj，含 Fishspot / FishspotTest 两个 target）
 .github/workflows/ios-unsigned.yml
 ```
 
 ## 构建
 
-CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
+CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两个 App**：
 
-1. `xcodegen generate` 生成工程；
-2. `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
+1. `xcodegen generate` 生成工程（含 `Fishspot`、`FishspotTest` 两个 target 与 scheme）；
+2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
-3. 校验产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`）；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.7.0-unsigned.ipa`；
+3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.27-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.27-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -44,6 +53,7 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建：
 ```bash
 brew install xcodegen
 xcodegen generate
+# 生产版把 Fishspot 换成 FishspotTest 即可构建测试版
 xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
   -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
   -archivePath build/Fishspot.xcarchive archive \
@@ -59,22 +69,29 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 - **Xcode**：打开本仓库工程，把 Signing Team 换成自己的，直接 Run 到真机。
 
 下载地址：Actions 里最新一次 `Build unsigned IPA` 的 artifact，或
-[Releases](https://github.com/sunnyphe/fishspot_ios/releases) 中对应版本的 IPA。
+[Releases](https://github.com/sunnyphe/fishspot_ios/releases) 中对应版本的 IPA
+（生产版 `Fishspot-iOS-v*-unsigned.ipa`、测试版 `FishspotTest-iOS-v*-unsigned.ipa`）。
 
 ## Ad Hoc 开发版（OTA 快速安装）
 
 日常开发测试使用 Ad Hoc 分发，绕过 TestFlight 的构建处理等待：
 
 1. 推送 `v*` tag（或手动触发）后，`Build Ad Hoc (OTA)` 工作流在 macOS runner 上
-   使用 App Store Connect API Key 自动签名并导出 Ad Hoc IPA；
+   使用 App Store Connect API Key 自动签名，分别导出生产版与测试版两个 Ad Hoc IPA；
 2. 工作流内的脚本会先把 `ADHOC_DEVICE_UDIDS` 中列出的设备 UDID 登记到开发者后台，
    再导出包含这些 UDID 的描述文件；
-3. IPA 与 `install.json` 作为 artifact 上传，沙箱上的 `adhoc_poller.py` 自动取回并发布到
-   `https://fishspot.pheapp.com/install/<私有token>/`（安装页与 manifest 均带私有 token）；
-4. iPhone 用 **Safari** 打开安装页，点「安装到 iPhone」即可直接安装，无需电脑参与。
+3. 两个 IPA 与 `install-prod.json` / `install-test.json` 作为 artifact 上传，沙箱上的
+   `adhoc_poller.py` 自动取回，生产版发布为 `latest.ipa` + `latest.json`，
+   测试版发布为 `latest-test.ipa` + `latest-test.json`；
+4. 安装页 `https://fishspot.pheapp.com/install/<私有token>/` 同时列出**生产版**与**测试版**，
+   各自的 manifest / 下载包走独立路径（`latest.plist`/`latest.zip` 与 `test.plist`/`test.zip`）；
+5. iPhone 用 **Safari** 打开安装页，点对应版本的「安装到 iPhone」即可直接安装，无需电脑参与。
 
 > Ad Hoc 包仅能安装到 UDID 已登记的 iPhone（每年最多 100 台），描述文件一年有效。
-> 正式内测仍会由 `Upload to TestFlight` 工作流同步上传 TestFlight。
+> 两版 Bundle ID 不同，可同时安装。
+> 正式内测由 `Upload to TestFlight` 工作流自动上传：生产版已配置好；
+> 测试版还需在 App Store Connect 新建一个 Bundle ID 为 `com.pheapp.fishspot.test` 的 App 记录，
+> 工作流检测到记录后会自动上传，未创建时仅跳过测试版 TestFlight（Ad Hoc 与未签名 IPA 不受影响）。
 
 ## 与网页版的功能对照
 
@@ -213,6 +230,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.10.27 | 2026-12-18 | 拆分生产版与测试版两个 iOS App：生产版 `Fishspot`（小包钓点，`com.pheapp.fishspot`，连接 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`）与测试版 `FishspotTest`（小包钓点测试，`com.pheapp.fishspot.test`，连接 `https://fishspot.pheapp.com`，深链 `fishspot-test://`）；测试版 App 图标、启动图与登录 logo 叠加「测试」字样；接口地址与深链 scheme 改为从 Info.plist 读取；未签名 IPA / Ad Hoc / TestFlight 流水线均同时构建两版，Ad Hoc 安装页同时列出生产版与测试版；测试环境分享页深链改唤起测试版 App（`fishspot-test://`） |
 | v1.10.26 | 2026-12-18 | ①微信分享卡片修复：公开分享页 `/s/{token}` 支持 HEAD 探测（微信抓取先 GET 后 HEAD，原先 404 导致卡片退化成裸链接），并补充 `og:image:secure_url`、`link rel=image_src`；②分享页点「在app里打开」无论系统弹窗点取消还是打开都留在原网页，不再自动跳 App Store；③深链唤起 App 导入后稳定进入该钓点详情页（同步后重试查找目标钓点并记录日志）；④地图页「钓点分布」连续切换钓点不折叠；⑤修正拍照/拍视频添加钓点的定位偏移：CLLocationManager 返回的 WGS-84 不再二次纠偏，统一由地图层转 GCJ-02；⑥导入素材滑动选择改为「起点编号到终点编号」的线性连续范围（按从左到右、从上到下编号，含两端及中间所有素材）；⑦底部标签栏选中时图标与文字整体共用浅橙胶囊背景；⑧暂时移除「历史影像」功能并删除相关代码；⑨会员中心权益对比只保留「远端同步」，移除底部「非会员的相册与素材……」说明 |
 | v1.10.25 | 2026-12-17 | 分享流程改版：分享相册不再弹「生成分享链接？」确认，非会员也可分享；微信卡片使用橙色背景 logo、标题固定「钓点分享」、描述「点击查看」、站点名「小包钓点」；公开分享页位置固定显示「进入app查看」且不暴露坐标，定位/导航引导到浏览器或下载 App；素材异步处理——会员云端素材直接引用，非会员/本地素材由 App 后台转成 JPEG/H.264 MP4 上传，分享页先显示模糊封面占位并在素材就绪后轮询切换；分享页顶部按钮改「在app里打开」，通过 `fishspot://share/<token>` 打开 App 自动导入钓点（会员云端复制、非会员本地下载，重复钓点不重复添加），未安装跳转 App Store；启动呼吸 logo 改为橙色背景品牌图标；「我的」页版本/协议/标语置底 |
 | v1.10.24 | 2026-12-17 | 开发阶段「调试日志上传」开关默认开启；导入选择照片/视频时预览页下滑只退出预览回到选择器；滑动选择改为按滑动路径连续框选滑过范围内的素材（连续区域勾选，类似 iPhone 相册）；修复本地空钓点导致相册缩略图显示「无素材」（扫描阶段不再建空钓点、提交时归属钓点、启动清理空本地钓点、隐藏无素材钓点并补齐本地封面）；优化一次导入大量素材的内存占用（流式导出、封面并发限 2 与 autoreleasepool、缩略图缓存限额、合并进度刷新）；相机界面无定位权限时提示，按住录像无麦克风权限时提示；离开相册再返回恢复上次滚动位置；修复退出登录确认框位置；导航新增百度地图与腾讯地图 |

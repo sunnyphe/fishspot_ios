@@ -17,7 +17,6 @@ jobs:
     name: Archive & export Ad Hoc
     runs-on: macos-15
     env:
-      APP_NAME: Fishspot
       XCODEGEN_VERSION: 2.43.0
       # 已登记 UDID 的设备列表，多个用逗号或空格分隔；设备由 workflow 内的脚本通过
       # App Store Connect API 自动登记到开发者后台。
@@ -228,33 +227,7 @@ jobs:
           })().catch((err) => { console.log("::warning::清理签名证书异常", String(err)); });
           JS
 
-      - name: Archive (automatic signing)
-        if: steps.cfg.outputs.enabled == 'true'
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project Fishspot.xcodeproj \
-            -scheme Fishspot \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/Fishspot.xcarchive \
-            MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
-            ENABLE_BITCODE=NO \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            archive
-
-      - name: Export Ad Hoc IPA
+      - name: Archive both targets (automatic signing)
         if: steps.cfg.outputs.enabled == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -262,7 +235,36 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
-          rm -rf build/export
+          mkdir -p build
+          for TARGET in Fishspot FishspotTest; do
+            echo "=== Archive ${TARGET} ==="
+            xcodebuild \
+              -project Fishspot.xcodeproj \
+              -scheme "$TARGET" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -archivePath "build/${TARGET}.xcarchive" \
+              MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
+              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+              CODE_SIGN_STYLE=Automatic \
+              ENABLE_BITCODE=NO \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+              archive
+          done
+
+      - name: Export Ad Hoc IPAs
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
           python3 - <<'PY'
           import os, plistlib
           opts = {
@@ -279,62 +281,96 @@ jobs:
               plistlib.dump(opts, f)
           print("ExportOptions:", opts)
           PY
-          xcodebuild \
-            -exportArchive \
-            -archivePath build/Fishspot.xcarchive \
-            -exportPath build/export \
-            -exportOptionsPlist build/ExportOptions.plist \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          for TARGET in Fishspot FishspotTest; do
+            echo "=== Export ${TARGET} ==="
+            rm -rf "build/export-${TARGET}"
+            xcodebuild \
+              -exportArchive \
+              -archivePath "build/${TARGET}.xcarchive" \
+              -exportPath "build/export-${TARGET}" \
+              -exportOptionsPlist build/ExportOptions.plist \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          done
 
-      - name: Package & verify Ad Hoc IPA
+      - name: Package & verify Ad Hoc IPAs
         id: pack
         if: steps.cfg.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
-          IPA_SRC=$(ls build/export/*.ipa | head -1)
-          NAME="Fishspot-iOS-v${V}-adhoc.ipa"
           mkdir -p dist
-          cp "$IPA_SRC" "dist/$NAME"
-          test -f "dist/$NAME"
-
-          rm -rf /tmp/adhoc-unzip && mkdir -p /tmp/adhoc-unzip
-          unzip -q "dist/$NAME" -d /tmp/adhoc-unzip
-          APP_APP="/tmp/adhoc-unzip/Payload/Fishspot.app"
-          codesign -dv --verbose=4 "$APP_APP" 2>&1 | grep -E "Authority=|TeamIdentifier=" || true
-
-          # 确认 embedded.mobileprovision 中包含已登记的设备 UDID
-          test -f "$APP_APP/embedded.mobileprovision"
-          security cms -D -i "$APP_APP/embedded.mobileprovision" > /tmp/adhoc-profile.plist
-          for UDID in $(echo "$ADHOC_DEVICE_UDIDS" | tr ',' ' '); do
-            grep -q "$UDID" /tmp/adhoc-profile.plist || { echo "描述文件未包含设备 UDID: $UDID"; exit 1; }
-            echo "描述文件包含设备 UDID: $UDID"
+          verify_ipa() {
+            local TARGET="$1" IPA="$2"
+            rm -rf /tmp/adhoc-unzip && mkdir -p /tmp/adhoc-unzip
+            unzip -q "$IPA" -d /tmp/adhoc-unzip
+            local APP_APP="/tmp/adhoc-unzip/Payload/${TARGET}.app"
+            test -d "$APP_APP" || { echo "找不到 ${TARGET}.app"; exit 1; }
+            codesign -dv --verbose=4 "$APP_APP" 2>&1 | grep -E "Authority=|TeamIdentifier=" || true
+            echo "${TARGET} Bundle ID: $(plutil -extract CFBundleIdentifier raw "$APP_APP/Info.plist")"
+            echo "${TARGET} API 地址: $(plutil -extract FS_API_BASE raw "$APP_APP/Info.plist")"
+            test -f "$APP_APP/embedded.mobileprovision"
+            security cms -D -i "$APP_APP/embedded.mobileprovision" > /tmp/adhoc-profile.plist
+            for UDID in $(echo "$ADHOC_DEVICE_UDIDS" | tr ',' ' '); do
+              grep -q "$UDID" /tmp/adhoc-profile.plist || { echo "${TARGET} 描述文件未包含设备 UDID: $UDID"; exit 1; }
+              echo "${TARGET} 描述文件包含设备 UDID: $UDID"
+            done
+          }
+          for TARGET in Fishspot FishspotTest; do
+            IPA_SRC=$(ls "build/export-${TARGET}"/*.ipa | head -1)
+            NAME="${TARGET}-iOS-v${V}-adhoc.ipa"
+            cp "$IPA_SRC" "dist/$NAME"
+            test -f "dist/$NAME"
+            verify_ipa "$TARGET" "dist/$NAME"
           done
 
-          SIZE=$(stat -f%z "dist/$NAME")
-          SHA=$(shasum -a 256 "dist/$NAME" | awk '{print $1}')
-          python3 - "$V" "${{ github.run_number }}" "$NAME" "$SIZE" "$SHA" <<'PY'
-          import json, sys
-          version, build, name, size, sha = sys.argv[1:6]
-          meta = {
-              "version": version,
-              "build": build,
-              "file": name,
-              "size": int(size),
-              "sha256": sha,
-              "bundle_id": "com.pheapp.fishspot",
-              "title": "小包钓点",
-              "team_id": "77NFN264CG",
-              "run_id": int(__import__('os').environ.get('GITHUB_RUN_ID', '0')),
-          }
-          with open("dist/install.json", "w", encoding="utf-8") as f:
-              json.dump(meta, f, ensure_ascii=False, indent=2)
-          print(json.dumps(meta, ensure_ascii=False, indent=2))
+          python3 - "$V" "${{ github.run_number }}" <<'PY'
+          import hashlib, json, os, sys
+          version, build = sys.argv[1:3]
+          apps = [
+              {
+                  "target": "Fishspot",
+                  "file": f"Fishspot-iOS-v{version}-adhoc.ipa",
+                  "bundle_id": "com.pheapp.fishspot",
+                  "title": "小包钓点",
+                  "variant": "prod",
+                  "meta_name": "install-prod.json",
+              },
+              {
+                  "target": "FishspotTest",
+                  "file": f"FishspotTest-iOS-v{version}-adhoc.ipa",
+                  "bundle_id": "com.pheapp.fishspot.test",
+                  "title": "小包钓点测试",
+                  "variant": "test",
+                  "meta_name": "install-test.json",
+              },
+          ]
+          for app in apps:
+              path = os.path.join("dist", app["file"])
+              data = open(path, "rb").read()
+              meta = {
+                  "version": version,
+                  "build": build,
+                  "file": app["file"],
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "bundle_id": app["bundle_id"],
+                  "title": app["title"],
+                  "variant": app["variant"],
+                  "team_id": "77NFN264CG",
+                  "run_id": int(os.environ.get("GITHUB_RUN_ID", "0")),
+              }
+              with open(os.path.join("dist", app["meta_name"]), "w", encoding="utf-8") as f:
+                  json.dump(meta, f, ensure_ascii=False, indent=2)
+              if app["variant"] == "prod":
+                  with open(os.path.join("dist", "install.json"), "w", encoding="utf-8") as f:
+                      json.dump(meta, f, ensure_ascii=False, indent=2)
+              print(json.dumps(meta, ensure_ascii=False, indent=2))
           PY
-          echo "ipa=dist/$NAME" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+          echo "ipa=dist/Fishspot-iOS-v${V}-adhoc.ipa" >> "$GITHUB_OUTPUT"
 
       - name: Upload Ad Hoc artifact
         if: steps.cfg.outputs.enabled == 'true'
@@ -348,5 +384,5 @@ jobs:
       - name: Summary
         if: steps.cfg.outputs.enabled == 'true'
         run: |
-          echo "Ad Hoc IPA: ${{ steps.pack.outputs.ipa }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Ad Hoc IPAs: ${{ steps.pack.outputs.ipa }} + FishspotTest-iOS-v${{ steps.ver.outputs.version }}-adhoc.ipa" >> "$GITHUB_STEP_SUMMARY"
           echo "构建完成后沙箱会自动取回并更新固定安装页。" >> "$GITHUB_STEP_SUMMARY"
