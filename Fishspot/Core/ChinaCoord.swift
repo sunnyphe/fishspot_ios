@@ -12,7 +12,7 @@ import CoreLocation
 /// 约定（全项目统一）：
 ///   * 模型、数据库、同步、服务端一律用 **WGS-84**；
 ///   * 只有在「把坐标交给地图」时转成 GCJ-02，从地图读回时转回 WGS-84。
-///   * CLLocationManager 在中国大陆返回的已经是 GCJ-02，不要再转一次。
+///   * CLLocationManager 返回的本来就是 WGS-84，直接作为业务坐标使用。
 enum ChinaCoord {
 
     /// 粗略判断是否在中国境外。境外不做偏移，否则会把坐标算坏。
@@ -103,11 +103,5 @@ enum ChinaCoord {
     static func fromMap(_ c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
         let (lat, lng) = gcj2wgs(c.latitude, c.longitude)
         return CLLocationCoordinate2D(latitude: lat, longitude: lng)
-    }
-
-    /// 本机定位：CLLocationManager 在中国大陆返回的已经是 GCJ-02，
-    /// 若要继续走「内部按 WGS 处理」的通道，先折算回 WGS-84。
-    static func wgsFromDevice(_ c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
-        fromMap(c)
     }
 }

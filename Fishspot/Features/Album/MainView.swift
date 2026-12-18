@@ -175,7 +175,7 @@ struct AddToolbarButton: View {
     }
 }
 
-/// 地图页右上角「地图切换」：标准 / 卫星 / 历史影像（会员）
+/// 地图页右上角「地图切换」：标准 / 卫星
 @MainActor
 struct MapSwitchToolbarButton: View {
     @EnvironmentObject var app: AppState
@@ -194,12 +194,6 @@ struct MapSwitchToolbarButton: View {
             } label: {
                 Label(app.mapMode == .satellite ? "卫星 ✓" : "卫星",
                       systemImage: "globe.americas.fill")
-            }
-            Button {
-                app.setMapMode(.historical)
-            } label: {
-                Label(app.mapMode == .historical ? "历史影像 ✓" : "历史影像",
-                      systemImage: "crown.fill")
             }
         } label: {
             HStack(spacing: 3) {
@@ -251,25 +245,23 @@ struct ClassicTabBar: View {
             guard app.tab != tab else { return }
             withAnimation(.easeOut(duration: 0.16)) { app.tab = tab }
         } label: {
-            VStack(spacing: 2) {
-                ZStack {
-                    if active {
-                        Capsule(style: .continuous)
-                            .fill(Theme.chipBg)
-                            .frame(width: 54, height: 29)
-                    }
-                    TabGlyph(tab: tab, color: active ? Theme.primaryDark : Theme.ink2)
-                        .frame(width: active ? 21 : 24, height: active ? 21 : 24)
-                }
-                .frame(width: 54, height: 29)
+            VStack(spacing: 1) {
+                TabGlyph(tab: tab, color: active ? Theme.primaryDark : Theme.ink2)
+                    .frame(width: 22, height: 22)
 
                 Text(tab.rawValue)
                     .font(.system(size: 10.5, weight: active ? .bold : .medium))
                     .foregroundColor(active ? Theme.primaryDark : Theme.ink2)
                     .lineLimit(1)
             }
+            // 选中时图标与文字整体共用一块浅橙胶囊背景
+            .padding(.horizontal, 13)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(active ? Theme.chipBg : Color.clear)
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.top, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -54,7 +54,6 @@ struct SpotsMapView: View {
                 adjustRadius: Double(adjust?.mergeMeters ?? 500),
                 adjustFocusToken: adjustFocusToken,
                 savedPin: savedPin,
-                historicalYear: app.mapMode == .historical ? app.historicalYear : nil,
                 onAdjustMove: { c in
                     guard adjust != nil else { return }
                     updateAdjust { $0.pin = c }
@@ -68,12 +67,6 @@ struct SpotsMapView: View {
             .ignoresSafeArea(edges: .bottom)
 
             VStack(spacing: 0) {
-                if app.mapMode == .historical {
-                    historicalPanel
-                        .padding(.horizontal, 12)
-                        .padding(.top, 8)
-                }
-
                 Spacer(minLength: 0)
 
                 // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
@@ -173,9 +166,8 @@ struct SpotsMapView: View {
         }
     }
 
-    /// 把视野移到某个坐标；顺手收掉旧的选中卡片与列表，免得挡住地图
-    /// 入参是 CLLocationManager 的坐标：在大陆它已经是 GCJ-02，
-    /// 先折回 WGS-84 再交给地图层（地图层统一做 WGS→GCJ），避免二次偏移。
+    /// 把视野移到某个坐标；顺手收掉旧的选中卡片与列表，免得挡住地图。
+    /// 入参是 CLLocationManager 的坐标（WGS-84），交给地图层统一做 WGS→GCJ。
     private func center(on coordinate: CLLocationCoordinate2D) {
         withAnimation(.easeOut(duration: 0.2)) {
             selected = nil
@@ -183,7 +175,8 @@ struct SpotsMapView: View {
         }
         focusSpan = 4000
         focusKeepsZoom = false
-        focusCoordinate = ChinaCoord.wgsFromDevice(coordinate)
+        // CLLocationManager 返回的就是 WGS-84；地图层会统一转成 GCJ-02 显示
+        focusCoordinate = coordinate
         focusToken += 1
     }
 
@@ -200,62 +193,6 @@ struct SpotsMapView: View {
             focusToken += 1
         }
         app.focusSpotKey = nil
-    }
-
-    // MARK: - 历史影像年份
-
-    private var historicalPanel: some View {
-        let years = HistoricalImagery.availableYears
-        let idx = years.firstIndex(of: app.historicalYear) ?? (years.count - 1)
-        return VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "crown.fill")
-                    .font(.system(size: 10))
-                    .foregroundColor(Theme.accent)
-                Text("历史影像 · 湖北")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
-                Spacer()
-                Text("\(app.historicalYear)")
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                    .contentTransition(.numericText())
-            }
-
-            if !years.isEmpty {
-                Slider(
-                    value: Binding(
-                        get: { Double(idx) },
-                        set: { raw in
-                            let i = min(max(Int(raw.rounded()), 0), years.count - 1)
-                            app.setHistoricalYear(years[i])
-                        }
-                    ),
-                    in: 0...Double(max(years.count - 1, 1)),
-                    step: 1
-                )
-                .tint(Theme.accent)
-
-                HStack {
-                    Text("\(years.first ?? 0)")
-                    Spacer()
-                    Text("\(years.last ?? 0)")
-                }
-                .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.7))
-            }
-
-            if HistoricalImagery.isPartialCoverage(app.historicalYear) {
-                Text("该年份仅覆盖湖北部分区域，未覆盖处显示为空")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.75))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color.black.opacity(0.62))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - 选中卡片
@@ -521,7 +458,7 @@ struct SpotsMapView: View {
                 focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
                 focusToken += 1
             }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { listOpen = false }
+            // 保持在「钓点分布」展开状态：连续切换钓点时卡片不能折叠
         } label: {
             HStack(spacing: 10) {
                 ZStack {

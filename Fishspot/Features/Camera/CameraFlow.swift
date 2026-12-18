@@ -1204,13 +1204,14 @@ private struct PhotoAddPage: View {
     }
 
     private func useLocation(_ coordinate: CLLocationCoordinate2D) {
-        let w = ChinaCoord.wgsFromDevice(coordinate)
         guard lat == nil else { return }
-        lat = w.latitude
-        lng = w.longitude
+        // CLLocationManager 返回的就是 WGS-84，原样作为业务坐标存储；
+        // 显示到地图时由地图层统一转 GCJ-02。
+        lat = coordinate.latitude
+        lng = coordinate.longitude
         locating = false
         Task {
-            await resolvePlace(lat: w.latitude, lng: w.longitude)
+            await resolvePlace(lat: coordinate.latitude, lng: coordinate.longitude)
         }
     }
 

@@ -224,6 +224,47 @@ final class PhotoPickerModel: NSObject, ObservableObject, PHPhotoLibraryChangeOb
         selectedIds = []
     }
 
+    /// 滑动选择：起点与终点按「从左到右、从上到下」的线性编号，
+    /// 选中/取消这一段编号内的全部素材；范围外的勾选状态保持拖选开始前的样子。
+    func applyDragRange(baseOrder: [String], baseIds: Set<String>,
+                        range: ClosedRange<Int>, select: Bool) {
+        let low = max(0, range.lowerBound)
+        let high = min(assets.count - 1, range.upperBound)
+        guard low <= high else { return }
+
+        var order = baseOrder.filter { !isExistingId($0) }
+        var set = Set(order)
+        if select {
+            var added: [(index: Int, id: String)] = []
+            for i in low...high {
+                let a = assets[i]
+                guard !isExisting(a) else { continue }
+                let id = a.localIdentifier
+                if !set.contains(id) {
+                    set.insert(id)
+                    added.append((i, id))
+                }
+            }
+            added.sort { $0.index < $1.index }
+            order.append(contentsOf: added.map(\.id))
+        } else {
+            var removed = Set<String>()
+            for i in low...high {
+                let a = assets[i]
+                if !isExisting(a) { removed.insert(a.localIdentifier) }
+            }
+            order.removeAll { removed.contains($0) }
+            set.subtract(removed)
+        }
+        guard set != selectedIds || order != selectedOrder else { return }
+        selectedOrder = order
+        selectedIds = set
+    }
+
+    private func isExistingId(_ id: String) -> Bool {
+        existingIds.contains(id)
+    }
+
     /// 批量修改勾选状态：一次拖选会扫过很多格，合并成一次发布避免频繁刷新界面
     func applySelection(_ assets: [PHAsset], select: Bool) {
         guard !assets.isEmpty else { return }
@@ -598,9 +639,13 @@ struct PhotoPickerView: UIViewRepresentable {
 
         private var dragging = false
         private var dragSelect = true
-        /// 本次拖选已经处理过的素材（避免同一格反复改状态）
-        private var dragTouchedIds = Set<String>()
-        /// 上一次手指位置（窗口坐标，与滚动无关），用于沿滑动路径连线补格
+        /// 拖选起点 / 终点在网格中的线性编号（0 起，从左到右、从上到下）
+        private var dragStartIndex: Int?
+        private var dragCurrentIndex: Int?
+        /// 拖选开始前的勾选快照：范围变化时以此为基础重算，移出范围的格子恢复原状
+        private var dragBaseOrder: [String] = []
+        private var dragBaseIds: Set<String> = []
+        /// 上一次手指位置（窗口坐标，与滚动无关），用于自动滚动/更新终点
         private var lastPaintWindowPoint: CGPoint?
         /// 拖到上下边缘时自动滚动
         private var dragTimer: Timer?
@@ -618,7 +663,10 @@ struct PhotoPickerView: UIViewRepresentable {
         func cleanup() {
             stopDragTimer()
             dragging = false
-            dragTouchedIds = []
+            dragStartIndex = nil
+            dragCurrentIndex = nil
+            dragBaseOrder = []
+            dragBaseIds = []
             lastPaintWindowPoint = nil
             collectionView?.isScrollEnabled = true
         }
@@ -803,62 +851,67 @@ struct PhotoPickerView: UIViewRepresentable {
             guard !model.isExisting(asset) else { return }
             dragging = true
             dragSelect = !model.isSelected(asset)
-            dragTouchedIds = []
+            dragStartIndex = ip.item
+            dragCurrentIndex = ip.item
+            dragBaseOrder = model.selectedOrder
+            dragBaseIds = model.selectedIds
             lastPaintWindowPoint = windowPoint
             cv.isScrollEnabled = false
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            paintLine(from: windowPoint, to: windowPoint, in: cv)
+            applyDragRange(in: cv)
             startDragTimer(cv)
         }
 
         private func continueDrag(to windowPoint: CGPoint, collectionView cv: UICollectionView) {
             guard dragging else { return }
-            let from = lastPaintWindowPoint ?? windowPoint
             lastPaintWindowPoint = windowPoint
-            paintLine(from: from, to: windowPoint, in: cv)
+            updateDragEndpoint(at: windowPoint, in: cv)
         }
 
         private func endDrag(collectionView cv: UICollectionView) {
             guard dragging else { return }
             dragging = false
             stopDragTimer()
+            dragStartIndex = nil
+            dragCurrentIndex = nil
+            dragBaseOrder = []
+            dragBaseIds = []
             lastPaintWindowPoint = nil
-            dragTouchedIds = []
             cv.isScrollEnabled = true
             refreshVisible()
         }
 
-        /// 沿手指划过的轨迹把经过的格子都勾上/取消（iPhone 相册的滑动选择），
-        /// 并在轨迹上按小步长采样，快速滑动也不会漏格。
-        private func paintLine(from: CGPoint, to: CGPoint, in cv: UICollectionView) {
-            guard dragging else { return }
-            let model = parent.model
-            let width = cv.bounds.width > 1 ? cv.bounds.width : UIScreen.main.bounds.width
-            let itemSide = max(40, floor((width - CGFloat(columnCount - 1) * gridGap) / CGFloat(columnCount)))
-            let dx = to.x - from.x
-            let dy = to.y - from.y
-            let distance = hypot(dx, dy)
-            let step = max(6, itemSide * 0.25)
-            let steps = max(1, Int((distance / step).rounded(.up)))
-            var picked: [PHAsset] = []
-            for i in 0...steps {
-                let t = steps == 0 ? 1 : CGFloat(i) / CGFloat(steps)
-                let wp = CGPoint(x: from.x + dx * t, y: from.y + dy * t)
-                let contentPoint = cv.convert(wp, from: nil)
-                guard contentPoint.x >= 0, contentPoint.x <= cv.bounds.width,
-                      contentPoint.y >= 0 else { continue }
-                guard let ip = cv.indexPathForItem(at: contentPoint),
-                      let asset = asset(at: ip) else { continue }
-                let id = asset.localIdentifier
-                guard !dragTouchedIds.contains(id) else { continue }
-                dragTouchedIds.insert(id)
-                guard !model.isExisting(asset) else { continue }
-                picked.append(asset)
+        /// 手指所在位置对应的线性编号：命中格子就用格子编号，
+        /// 落在格子间隙/边缘时按 4 列网格几何位置折算，保证快速滑动不漏项。
+        private func lineIndex(at windowPoint: CGPoint, in cv: UICollectionView) -> Int? {
+            let count = parent.model.assets.count
+            guard count > 0, cv.bounds.width > 1 else { return nil }
+            let contentPoint = cv.convert(windowPoint, from: nil)
+            if let ip = cv.indexPathForItem(at: contentPoint), ip.item < count {
+                return ip.item
             }
-            if !picked.isEmpty {
-                model.applySelection(picked, select: dragSelect)
-                refreshVisible()
-            }
+            let width = cv.bounds.width
+            let side = max(40, floor((width - CGFloat(columnCount - 1) * gridGap) / CGFloat(columnCount)))
+            let pitch = side + gridGap
+            let col = min(max(Int(floor(contentPoint.x / pitch)), 0), columnCount - 1)
+            let row = max(0, Int(floor(contentPoint.y / pitch)))
+            return min(row * columnCount + col, count - 1)
+        }
+
+        private func updateDragEndpoint(at windowPoint: CGPoint, in cv: UICollectionView) {
+            guard dragging, let start = dragStartIndex,
+                  let idx = lineIndex(at: windowPoint, in: cv) else { return }
+            guard idx != dragCurrentIndex else { return }
+            dragCurrentIndex = idx
+            applyDragRange(in: cv)
+        }
+
+        private func applyDragRange(in cv: UICollectionView) {
+            guard dragging, let start = dragStartIndex, let end = dragCurrentIndex else { return }
+            let range = min(start, end)...max(start, end)
+            parent.model.applyDragRange(baseOrder: dragBaseOrder, baseIds: dragBaseIds,
+                                        range: range, select: dragSelect)
+            refreshVisible()
         }
 
         // MARK: 拖到边缘自动滚动
@@ -899,8 +952,8 @@ struct PhotoPickerView: UIViewRepresentable {
             let next = min(maxY, max(minY, current + delta))
             guard abs(next - current) > 0.01 else { return }
             cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: next)
-            // 内容滚过手指下方时，把新滑到手指下的格子也选上
-            paintLine(from: wp, to: wp, in: cv)
+            // 内容滚过手指下方时，按当前位置重算终点，范围随之延伸
+            updateDragEndpoint(at: wp, in: cv)
         }
     }
 }

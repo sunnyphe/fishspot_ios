@@ -5,7 +5,6 @@ import SwiftUI
 enum MapMode: String {
     case standard
     case satellite
-    case historical
 }
 
 enum MainTab: String, CaseIterable {
@@ -80,17 +79,11 @@ final class AppState: ObservableObject {
     @Published var showUpload = false
     @Published var showCamera = false
     @Published var showMembership = false
-    /// 地图模式：标准 / 卫星 / 历史影像（会员）
+    /// 地图模式：标准 / 卫星
     @Published var mapMode: MapMode = {
         if let raw = UserDefaults.standard.string(forKey: "fs_mapMode"),
            let mode = MapMode(rawValue: raw) { return mode }
         return UserDefaults.standard.bool(forKey: "fs_mapSatellite") ? .satellite : .standard
-    }()
-    /// 历史影像年份
-    @Published var historicalYear: Int = {
-        let saved = UserDefaults.standard.integer(forKey: "fs_historicalYear")
-        if HistoricalImagery.availableYears.contains(saved) { return saved }
-        return HistoricalImagery.availableYears.last ?? 2024
     }()
     @Published var justLoggedIn = false
     /// 正在向服务端查询地名的钓点 uuid（钓点名称右下角显示「查询钓点……」）
@@ -148,14 +141,7 @@ final class AppState: ObservableObject {
 
     private func applyMembership(_ member: Bool) {
         let changed = SyncService.shared.setLocalOnly(!member)
-        if !member {
-            if mapMode == .historical {
-                mapMode = .standard
-                UserDefaults.standard.set(mapMode.rawValue, forKey: "fs_mapMode")
-                UserDefaults.standard.set(false, forKey: "fs_mapSatellite")
-            }
-            return
-        }
+        if !member { return }
         guard changed, account != nil else { return }
         // 刚开通会员：恢复云端队列并同步一次
         UploadManager.shared.retryAll()
@@ -166,20 +152,10 @@ final class AppState: ObservableObject {
     }
 
     func setMapMode(_ mode: MapMode) {
-        if mode == .historical && !MembershipStore.shared.isMember {
-            showMembership = true
-            return
-        }
         guard mapMode != mode else { return }
         mapMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "fs_mapMode")
         UserDefaults.standard.set(mode == .satellite, forKey: "fs_mapSatellite")
-    }
-
-    func setHistoricalYear(_ year: Int) {
-        guard HistoricalImagery.availableYears.contains(year), historicalYear != year else { return }
-        historicalYear = year
-        UserDefaults.standard.set(year, forKey: "fs_historicalYear")
     }
 
     /// 本地队列变化后刷新界面（不联网）
@@ -733,6 +709,7 @@ final class AppState: ObservableObject {
             return
         }
         let action = comps?.queryItems?.first(where: { $0.name == "action" })?.value
+        DebugLog.info("收到分享深链 token=\(token) action=\(action ?? "open")")
         pendingShare = (token, action)
         processPendingShareIfNeeded()
     }
@@ -762,23 +739,38 @@ final class AppState: ObservableObject {
     private func importShareForMember(token: String, action: String?) async {
         do {
             let resp = try await APIClient.shared.importShareCloud(token: token)
+            func findTarget() -> Spot? {
+                if let uuid = resp.spotUuid, !uuid.isEmpty,
+                   let hit = spots.first(where: { $0.uuid == uuid }) {
+                    return hit
+                }
+                if let sid = resp.spotId, sid > 0,
+                   let hit = spots.first(where: { $0.id == sid }) {
+                    return hit
+                }
+                return nil
+            }
             await SyncService.shared.syncNow()
             applySyncResult()
-            var target: Spot?
-            if let uuid = resp.spotUuid, !uuid.isEmpty {
-                target = spots.first { $0.uuid == uuid }
-            }
-            if target == nil, let sid = resp.spotId, sid > 0 {
-                target = spots.first { $0.id == sid }
-            }
+            var target = findTarget()
             if target == nil {
                 await loadSpots()
-                if let uuid = resp.spotUuid, !uuid.isEmpty {
-                    target = spots.first { $0.uuid == uuid }
-                } else if let sid = resp.spotId, sid > 0 {
-                    target = spots.first { $0.id == sid }
+                target = findTarget()
+            }
+            // 同步刚落库/服务端返回稍有延迟时再重试几次，确保一定能进入详情页
+            var attempt = 0
+            while target == nil && attempt < 3 {
+                attempt += 1
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                await SyncService.shared.syncNow()
+                applySyncResult()
+                target = findTarget()
+                if target == nil {
+                    await loadSpots()
+                    target = findTarget()
                 }
             }
+            DebugLog.info("分享导入（会员）token=\(token) sid=\(resp.spotId ?? 0) uuid=\(resp.spotUuid ?? "") found=\(target != nil)")
             if resp.duplicate == true {
                 showToast("该钓点已在你的相册中")
             } else {
@@ -787,6 +779,8 @@ final class AppState: ObservableObject {
             if let target {
                 if resp.duplicate != true { markFreshSpot(target.key) }
                 openImportedSpot(target, action: action)
+            } else {
+                showToast("已导入，请在相册中查看")
             }
         } catch {
             DebugLog.warn("分享导入（会员）失败 token=\(token) err=\(error.localizedDescription)")
@@ -913,11 +907,13 @@ final class AppState: ObservableObject {
     }
 
     private func openImportedSpot(_ spot: Spot, action: String?) {
+        DebugLog.info("打开导入的钓点 key=\(spot.key) action=\(action ?? "open")")
         if action == "locate" || action == "nav", spot.coordinate != nil {
             openedSpot = nil
             focusSpotKey = spot.key
             tab = .map
         } else {
+            // 「在app里打开」/ 默认：直接进入该钓点的详情页
             tab = .album
             openedSpot = spot
         }

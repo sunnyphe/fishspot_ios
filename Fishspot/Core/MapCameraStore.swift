@@ -8,7 +8,7 @@ import Foundation
 /// 走 AppState 会让整个界面跟着重绘。
 ///
 /// 坐标统一按 **WGS-84** 存储（与业务数据一致）：标准/卫星底图是 GCJ-02，
-/// 历史影像是 WGS-84，地图层负责按当前模式换算，切模式时视野不会漂移。
+/// 地图层负责换算后再显示。
 enum MapCameraStore {
     private static let latKey = "fs_mapLastLatWgs"
     private static let lonKey = "fs_mapLastLonWgs"
