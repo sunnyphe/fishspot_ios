@@ -3,9 +3,13 @@ import UIKit
 
 @main
 struct FishspotApp: App {
-    @StateObject private var app = AppState()
+    @StateObject private var app: AppState
 
     init() {
+        // 必须在 AppState 初始化前完成：属性初始化器会先读旧的本地偏好
+        AppEnvironmentReset.resetIfNeeded()
+        _app = StateObject(wrappedValue: AppState())
+
         // 顶部标题栏（方案 1「暖橙经典」）：白底 + 底部细线
         let appearance = UINavigationBarAppearance()
         appearance.configureWithOpaqueBackground()

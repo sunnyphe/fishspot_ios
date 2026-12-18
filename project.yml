@@ -7,7 +7,7 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.27"
+    MARKETING_VERSION: "1.10.28"
     CURRENT_PROJECT_VERSION: "103"
     SWIFT_VERSION: "5.0"
 targets:

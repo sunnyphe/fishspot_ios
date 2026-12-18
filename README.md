@@ -2,7 +2,7 @@
 
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.10.27**（`MARKETING_VERSION = 1.10.27`）
+- 版本：**v1.10.28**（`MARKETING_VERSION = 1.10.28`）
 - 双版本（v1.10.27 起）：
   - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
     接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
@@ -11,6 +11,8 @@
     App 图标 / 启动图 / 登录 logo 均带「测试」字样
   - 两版可同时安装在同一台 iPhone 上，本地数据与账号登录态互相隔离；
     接口地址与深链 scheme 由各自 `Info.plist`（`FS_API_BASE` / `FS_URL_SCHEME`）配置
+  - 首次从旧版（仅测试环境）升级到双版本时，生产版会清空旧版本地数据，避免测试素材串入生产；
+    之后仅在同一构建环境内保留本地数据
 - 最低系统：iOS 16.0
 - 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
 - 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
@@ -44,8 +46,8 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两
 2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.27-unsigned.ipa`，
-   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.27-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.28-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.28-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -230,6 +232,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.10.28 | 2026-12-18 | 双版本本地数据隔离：启动时按构建环境（`FS_APP_VARIANT` + `FS_API_BASE`）打标，首次升级到双版本或环境切换时清空旧版本地数据（同步快照、原图/兼容缓存、上传与分享队列、本地偏好、登录态），避免旧测试环境数据串入生产版并同步到生产 |
 | v1.10.27 | 2026-12-18 | 拆分生产版与测试版两个 iOS App：生产版 `Fishspot`（小包钓点，`com.pheapp.fishspot`，连接 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`）与测试版 `FishspotTest`（小包钓点测试，`com.pheapp.fishspot.test`，连接 `https://fishspot.pheapp.com`，深链 `fishspot-test://`）；测试版 App 图标、启动图与登录 logo 叠加「测试」字样；接口地址与深链 scheme 改为从 Info.plist 读取；未签名 IPA / Ad Hoc / TestFlight 流水线均同时构建两版，Ad Hoc 安装页同时列出生产版与测试版；测试环境分享页深链改唤起测试版 App（`fishspot-test://`） |
 | v1.10.26 | 2026-12-18 | ①微信分享卡片修复：公开分享页 `/s/{token}` 支持 HEAD 探测（微信抓取先 GET 后 HEAD，原先 404 导致卡片退化成裸链接），并补充 `og:image:secure_url`、`link rel=image_src`；②分享页点「在app里打开」无论系统弹窗点取消还是打开都留在原网页，不再自动跳 App Store；③深链唤起 App 导入后稳定进入该钓点详情页（同步后重试查找目标钓点并记录日志）；④地图页「钓点分布」连续切换钓点不折叠；⑤修正拍照/拍视频添加钓点的定位偏移：CLLocationManager 返回的 WGS-84 不再二次纠偏，统一由地图层转 GCJ-02；⑥导入素材滑动选择改为「起点编号到终点编号」的线性连续范围（按从左到右、从上到下编号，含两端及中间所有素材）；⑦底部标签栏选中时图标与文字整体共用浅橙胶囊背景；⑧暂时移除「历史影像」功能并删除相关代码；⑨会员中心权益对比只保留「远端同步」，移除底部「非会员的相册与素材……」说明 |
 | v1.10.25 | 2026-12-17 | 分享流程改版：分享相册不再弹「生成分享链接？」确认，非会员也可分享；微信卡片使用橙色背景 logo、标题固定「钓点分享」、描述「点击查看」、站点名「小包钓点」；公开分享页位置固定显示「进入app查看」且不暴露坐标，定位/导航引导到浏览器或下载 App；素材异步处理——会员云端素材直接引用，非会员/本地素材由 App 后台转成 JPEG/H.264 MP4 上传，分享页先显示模糊封面占位并在素材就绪后轮询切换；分享页顶部按钮改「在app里打开」，通过 `fishspot://share/<token>` 打开 App 自动导入钓点（会员云端复制、非会员本地下载，重复钓点不重复添加），未安装跳转 App Store；启动呼吸 logo 改为橙色背景品牌图标；「我的」页版本/协议/标语置底 |
