@@ -83,11 +83,15 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 2. 工作流内的脚本会先把 `ADHOC_DEVICE_UDIDS` 中列出的设备 UDID 登记到开发者后台，
    再导出包含这些 UDID 的描述文件；
 3. 两个 IPA 与 `install-prod.json` / `install-test.json` 作为 artifact 上传，沙箱上的
-   `adhoc_poller.py` 自动取回，生产版发布为 `latest.ipa` + `latest.json`，
-   测试版发布为 `latest-test.ipa` + `latest-test.json`；
-4. 安装页 `https://fishspot.pheapp.com/install/<私有token>/` 同时列出**生产版**与**测试版**，
-   各自的 manifest / 下载包走独立路径（`latest.plist`/`latest.zip` 与 `test.plist`/`test.zip`）；
-5. iPhone 用 **Safari** 打开安装页，点对应版本的「安装到 iPhone」即可直接安装，无需电脑参与。
+   `adhoc_poller.py` 自动取回并按环境分发：
+   - 测试版只发布到沙箱 `webapp/adhoc/latest-test.ipa` + `latest-test.json`；
+   - 生产版通过 SSH 推送到生产 ECS `/opt/fishspot/adhoc/latest.ipa` + `latest.json`；
+   沙箱不保留生产版安装包，生产服务器也不接收测试版安装包；
+4. 两个环境各自有固定安装地址（收藏即可，始终指向该环境最新构建），互不交叉：
+   - 测试版：`https://fishspot.pheapp.com/install`（只提供「小包钓点测试」，图标带「测试」）
+   - 生产版：`https://xiaobaodiaodian.xiaobaodiaoyu.cn/install`（只提供「小包钓点」）
+   安装页、manifest、下载包与 token 均按环境独立配置，测试域名不会列出或提供生产版，反之亦然；
+5. iPhone 用 **Safari** 打开对应环境的安装页，点「安装到 iPhone」即可直接安装，无需电脑参与。
 
 > Ad Hoc 包仅能安装到 UDID 已登记的 iPhone（每年最多 100 台），描述文件一年有效。
 > 两版 Bundle ID 不同，可同时安装。
