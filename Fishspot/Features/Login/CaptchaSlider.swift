@@ -174,8 +174,8 @@ struct CaptchaSlider: View {
         defer { loading = false }
 
         var lastError = "网络异常"
-        // 发送层对 GET 已重试 3 次；这里再兜 2 轮，覆盖「请求通了但图片解不出来」这类情况。
-        for attempt in 0..<2 {
+        // 挑战接口失败时快速进入可点击重试状态，不要多轮 timeout 叠在一起拖慢登录页
+        for attempt in 0..<1 {
             do {
                 let c = try await APIClient.shared.captchaChallenge()
                 guard let img = Self.decode(c.img) else {

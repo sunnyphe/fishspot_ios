@@ -288,7 +288,8 @@ final class AppState: ObservableObject {
         APIClient.shared.token = saved
         token = saved
         do {
-            let me: Account = try await APIClient.shared.get("/api/me")
+            // 启动只等一个必要的 /api/me：快速失败，不能 15s×3 把呼吸 logo 挂住
+            let me: Account = try await APIClient.shared.get("/api/me", attempts: 1, timeout: 8)
             account = me
             APIClient.shared.mediaToken = me.mediaToken
             MembershipStore.shared.setServerMember(me.isMemberAccount)
@@ -298,21 +299,34 @@ final class AppState: ObservableObject {
             // 续期后的 token 同步给面容登录的存档
             if faceIDEnabled { Keychain.save(saved, for: "fs_bio_token") }
             if !mustChangePwd {
-                await MembershipStore.shared.refreshEntitlements()
+                // 本地缓存同步读取（activate 内部已改为网络同步放后台），首屏立刻可进
                 SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
                 await loadSpots()
-                DebugLog.info("启动：钓点加载完成 count=\(spots.count)")
+                DebugLog.info("启动：本地钓点加载完成 count=\(spots.count)")
                 // 上次没传完的任务，登录态恢复后立刻续传
                 UploadManager.shared.activate(accountId: me.id)
                 ShareManager.shared.activate(accountId: me.id)
                 // isBooting 由 defer 置 false 之前先处理冷启动深链，否则会被 guard 挡住
                 isBooting = false
                 processPendingShareIfNeeded()
+                // StoreKit 权益核对可能较慢，放后台，不挡启动
+                Task { @MainActor in
+                    await MembershipStore.shared.refreshEntitlements()
+                    SyncService.shared.retryProvisionalNamesIfNeeded(force: true)
+                }
             }
+        } catch let error as APIError {
+            DebugLog.warn("启动：登录态恢复失败 \(error.localizedDescription)")
+            // 仅 token 明确失效才清登录态；断网/超时保留 token，下次启动还能恢复
+            if case .unauthorized = error {
+                Keychain.delete("fs_token")
+                Keychain.delete("fs_bio_token")
+            }
+            APIClient.shared.token = nil
+            token = nil
+            account = nil
         } catch {
             DebugLog.warn("启动：登录态恢复失败 \(error.localizedDescription)")
-            Keychain.delete("fs_token")
-            Keychain.delete("fs_bio_token")
             APIClient.shared.token = nil
             token = nil
             account = nil
@@ -361,12 +375,14 @@ final class AppState: ObservableObject {
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             justLoggedIn = true
             if !mustChangePwd {
-                await MembershipStore.shared.refreshEntitlements()
                 SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
                 await loadSpots()
                 UploadManager.shared.activate(accountId: me.id)
                 ShareManager.shared.activate(accountId: me.id)
                 processPendingShareIfNeeded()
+                Task { @MainActor in
+                    await MembershipStore.shared.refreshEntitlements()
+                }
             }
         } catch let e as APIError {
             APIClient.shared.token = nil
@@ -396,12 +412,14 @@ final class AppState: ObservableObject {
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
         if !mustChangePwd {
-            await MembershipStore.shared.refreshEntitlements()
             SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
             await loadSpots()
             UploadManager.shared.activate(accountId: resp.account.id)
             ShareManager.shared.activate(accountId: resp.account.id)
             processPendingShareIfNeeded()
+            Task { @MainActor in
+                await MembershipStore.shared.refreshEntitlements()
+            }
         }
     }
 

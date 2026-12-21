@@ -172,6 +172,10 @@ final class SyncService: ObservableObject {
     private var accountId: Int?
     private var loaded = false
     private var namingTasks: [String: Task<Void, Never>] = [:]
+    private var activationGeneration = 0
+    private var backfillRunning = false
+    private var backfillLastAttempt = Date.distantPast
+    private var pendingNameRetryTask: Task<Void, Never>?
 
     /// 服务端当前游标（网页/其他设备改过就会变）
     var cursor: Int { snapshot.cursor }
@@ -199,7 +203,7 @@ final class SyncService: ObservableObject {
                 guard let self else { return }
                 await self.refreshRules()
                 await self.syncNow()
-                await self.backfillProvisionalNames()
+                await self.backfillProvisionalNames(force: true)
                 self.onSpotsChanged?()
             }
         }
@@ -222,8 +226,11 @@ final class SyncService: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// 登录后激活：先读本地缓存（离线也能用），再后台同步
+    /// 登录后激活：先把本地缓存读出来立刻返回，网络同步与地名补查放后台。
+    /// 启动时绝不能在主流程里等网络，否则「呼吸 logo」会挂很久。
     func activate(accountId: Int?) async {
+        activationGeneration += 1
+        let gen = activationGeneration
         self.accountId = accountId
         guard let acc = accountId else {
             cancelNamingLookups()
@@ -248,25 +255,43 @@ final class SyncService: ObservableObject {
         }
         spots = derive()
         syncProtectedMedia()
+
         if localOnly {
-            // 非会员：相册只保存在本机，但钓点命名仍由服务端算法查询
-            await backfillProvisionalNames()
+            // 非会员：相册只保存在本机，但钓点命名仍由服务端算法查询（后台进行）
+            Task { [weak self] in
+                guard let self else { return }
+                await self.backfillProvisionalNames(force: true)
+                guard self.activationGeneration == gen, self.accountId == acc else { return }
+                self.schedulePendingNameRetryIfNeeded()
+            }
             return
         }
-        await refreshRules()
-        await syncNow()
-        await backfillProvisionalNames()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshRules()
+            guard self.activationGeneration == gen, self.accountId == acc else { return }
+            await self.syncNow()
+            guard self.activationGeneration == gen, self.accountId == acc else { return }
+            await self.backfillProvisionalNames(force: true)
+            guard self.activationGeneration == gen, self.accountId == acc else { return }
+            self.schedulePendingNameRetryIfNeeded()
+            self.onSpotsChanged?()
+        }
     }
 
     /// 老版本的钓点名字是「2025-08-14 钓点」这类日期兜底名（那时还没有地名服务）。
-    /// 每次启动顺手把仍然是临时名的点改成地名：只动日期格式的名字，最多 20 个，
-    /// 地名有本地缓存，改完再同步一次，之后就再也不会命中。
-    private var backfillDone = false
-
-    private func backfillProvisionalNames() async {
-        guard !backfillDone else { return }
-        backfillDone = true
+    /// 启动/回前台时把仍是临时名的点改成地名：只动日期格式的名字，每轮最多 20 个；
+    /// 失败不永久放弃，隔一段时间或下次回前台继续补查。
+    private func backfillProvisionalNames(force: Bool = false) async {
+        guard !backfillRunning else { return }
+        if !force, Date().timeIntervalSince(backfillLastAttempt) < 12 { return }
+        backfillRunning = true
+        defer {
+            backfillRunning = false
+            backfillLastAttempt = Date()
+        }
         var budget = 20
+        var failed = 0
         var changed = false
         for s in snapshot.spots where !s.isDeleted && budget > 0 {
             guard SpotRules.isProvisionalName(s.name), let lat = s.lat, let lng = s.lng else { continue }
@@ -275,7 +300,11 @@ final class SyncService: ObservableObject {
             namingSpotUuids.insert(s.uuid)
             let info = await PlaceResolver.fetch(lat: lat, lng: lng)
             namingSpotUuids.remove(s.uuid)
-            guard let info else { break }
+            guard let info else {
+                failed += 1
+                if failed >= 2 { break }
+                continue
+            }
             guard let i = snapshot.spots.firstIndex(where: { $0.uuid == s.uuid }),
                   !snapshot.spots[i].isDeleted,
                   SpotRules.isProvisionalName(snapshot.spots[i].name) else { continue }
@@ -295,18 +324,50 @@ final class SyncService: ObservableObject {
         }
     }
 
+    /// 回前台 / 同步失败后由界面触发：补查仍是日期临时名的钓点（12 秒内不重复打）
+    func retryProvisionalNamesIfNeeded(force: Bool = false) {
+        guard loaded, accountId != nil || lastAccountId != nil else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(backfillLastAttempt) < 12 { return }
+        let gen = activationGeneration
+        let acc = accountId
+        Task { [weak self] in
+            guard let self else { return }
+            await self.backfillProvisionalNames(force: force)
+            guard self.activationGeneration == gen, self.accountId == acc else { return }
+            self.schedulePendingNameRetryIfNeeded()
+        }
+    }
+
+    private func schedulePendingNameRetryIfNeeded() {
+        guard pendingNameRetryTask == nil else { return }
+        let hasProvisional = snapshot.spots.contains { s in
+            !s.isDeleted && SpotRules.isProvisionalName(s.name) && s.lat != nil && s.lng != nil
+        }
+        guard hasProvisional else { return }
+        pendingNameRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingNameRetryTask = nil
+            self.retryProvisionalNamesIfNeeded(force: true)
+        }
+    }
+
     private var lastAccountId: Int?
 
     /// 退出登录：只清内存，磁盘留着，同账号再登录还能续
     func suspend() {
+        activationGeneration += 1
         cancelNamingLookups()
+        pendingNameRetryTask?.cancel()
+        pendingNameRetryTask = nil
         spots = []
         snapshot = SyncSnapshot()
         outbox = []
         loaded = false
         lastAccountId = nil
         accountId = nil
-        backfillDone = false
+        backfillLastAttempt = .distantPast
     }
 
     private func cancelNamingLookups() {
@@ -367,7 +428,15 @@ final class SyncService: ObservableObject {
     /// 中间没有挂起点，批量导入时不会为同一坐标重复建点。
     @discardableResult
     func resolveSpotSync(lat: Double, lng: Double, shotAt: Date?) -> String {
-        if let hit = matchSpot(lat: lat, lng: lng) { return hit.uuid }
+        if let hit = matchSpot(lat: lat, lng: lng) {
+            // 已经存在的钓点如果还挂着日期临时名（之前查询失败/被中断），
+            // 继续归入这个点并重新触发地名查询，而不是直接返回后永不改名。
+            if SpotRules.isProvisionalName(hit.name),
+               let hlat = hit.lat, let hlng = hit.lng {
+                startSpotNameLookup(uuid: hit.uuid, lat: hlat, lng: hlng)
+            }
+            return hit.uuid
+        }
         let uuid = createSpot(named: SpotRules.fallbackName(shotAt ?? Date()), place: "",
                               lat: lat, lng: lng)
         startSpotNameLookup(uuid: uuid, lat: lat, lng: lng)
@@ -449,7 +518,11 @@ final class SyncService: ObservableObject {
                     break
                 }
             }
-            guard let info else { return }
+            guard let info else {
+                // 这一轮没查到：保留临时名，交给延时补查 / 回前台重试，不能永久放弃
+                self.schedulePendingNameRetryIfNeeded()
+                return
+            }
             guard let i = self.snapshot.spots.firstIndex(where: { $0.uuid == uuid }),
                   !self.snapshot.spots[i].isDeleted,
                   SpotRules.isProvisionalName(self.snapshot.spots[i].name) else { return }

@@ -282,35 +282,6 @@ struct SpotDetailView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
 
-            // 视频：右上角全屏按钮（照片直接点一下即可进入全屏）
-            if let m = current, m.isVideo {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            fullscreen = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("全屏")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("全屏播放")
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-            }
-
             // 底部只留两样：左边「原图」，右边页码。左右切换靠滑动，不再放箭头
             VStack {
                 Spacer()
@@ -434,7 +405,7 @@ struct SpotDetailView: View {
         return serverCompressed || localCompressed
     }
 
-    /// 主图页：照片点一下进入全屏；视频不接管点击，交给播放器控件和右上角全屏按钮
+    /// 主图页：照片点一下进入全屏；视频点画面显示控件，「全屏」按钮在控件里一起出现
     @ViewBuilder
     private func stagePage(_ media: MediaItem, offset: Int) -> some View {
         if media.isVideo {
@@ -511,7 +482,8 @@ struct SpotDetailView: View {
                          poster: media.thumbPath,
                          localURL: url,
                          posterLocal: media.localPoster,
-                         isActive: isCurrent)
+                         isActive: isCurrent && !fullscreen,
+                         onFullscreen: { fullscreen = true })
         } else if isCurrent, originalMediaKey == media.key, case .loading = originalState {
             // 原片下载期间先停在封面上，不要把压缩版视频继续播下去
             if media.thumbPath != nil || media.localPoster != nil {
@@ -525,7 +497,8 @@ struct SpotDetailView: View {
                          poster: media.thumbPath,
                          localURL: videoLocalURL(media),
                          posterLocal: media.localPoster,
-                         isActive: isCurrent)
+                         isActive: isCurrent && !fullscreen,
+                         onFullscreen: { fullscreen = true })
         }
     }
 

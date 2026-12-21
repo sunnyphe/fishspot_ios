@@ -10,8 +10,9 @@ import UIKit
 ///    所以关掉弹窗、退到后台、甚至划掉 App 都不会丢任务；
 /// 2. **续传靠服务端会话**：任务记住 `uploadId` 与已收到的分片序号，
 ///    重新进入 App 时只补差集，不会从头再传一遍 200MB 的视频；
-/// 3. **串行 + 自动退避**：一次只传一条，网络抖动时指数退避重试，
-///    连续失败就停在「待续传」，回到前台或手动点「继续上传」接着来。
+/// 3. **多路并发 + 失败隔离**：会员队列最多同时传 3 条；单条失败只让它自己
+///    等待退避，不阻塞其他素材。退避次数用尽后停在该条的「待续传」，
+///    回到前台或手动点「继续上传」会重新排队。
 @MainActor
 final class UploadManager: ObservableObject {
     static let shared = UploadManager()
@@ -19,6 +20,7 @@ final class UploadManager: ObservableObject {
     /// 与服务端 `RESUME_CHUNK_SIZE` 对齐前的兜底值（init 会返回真实值）
     static let fallbackChunkSize = 4 * 1024 * 1024
     static let maxAttempts = 6
+    static let maxConcurrent = 3
     static let allowedExts: Set<String> = ["jpg", "jpeg", "png", "heic", "webp", "mp4", "mov", "m4v"]
     static let videoExts: Set<String> = ["mp4", "mov", "m4v"]
 
@@ -33,12 +35,16 @@ final class UploadManager: ObservableObject {
     var onLocalChange: (() -> Void)?
 
     private let store = UploadStore.shared
-    private var worker: Task<Void, Never>?
+    private var workers: [Task<Void, Never>] = []
+    private var workerCount = 0
+    private var workerGeneration = 0
+    private var activeIDs: Set<String> = []
+    /// 单条任务失败后的下一次自动重试时间（只在本会话内存中）
+    private var retryAfter: [String: Date] = [:]
+    /// 自动重试次数耗尽的任务：不再自动挑中，等用户「继续上传」或回到前台
+    private var parked: Set<String> = []
     private var pauseRequested = false
     private var appActive = true
-    /// 队列是「卡住」停下的（断网/掉登录）还是「干完了」停下的：
-    /// 卡住时不能自动重启，否则会变成无间隔重试
-    private var stalled = false
     private var batchOK = 0
 
     var pending: [UploadTask] { tasks.filter { $0.isPending } }
@@ -72,10 +78,14 @@ final class UploadManager: ObservableObject {
             tasks = []
             return
         }
+        activeIDs.removeAll()
+        retryAfter.removeAll()
+        parked.removeAll()
         var loaded = store.pruneFinished(store.load(accountId: acc))
         for i in loaded.indices where loaded[i].isPending {
             // 上次是被杀进程掐断的（状态停在 uploading/processing），
             // 真实进度以服务端会话为准，这里先标成待续传。
+            loaded[i].attempts = 0
             if loaded[i].status == .uploading || loaded[i].status == .processing {
                 loaded[i].status = .waiting
                 loaded[i].message = "上次没传完，接着传…"
@@ -103,11 +113,16 @@ final class UploadManager: ObservableObject {
     func resumeFromBackground() {
         appActive = true
         guard accountId != nil else { return }
+        retryAfter.removeAll()
+        parked.removeAll()
         var changed = false
-        for i in tasks.indices where tasks[i].isPending && tasks[i].status == .uploading {
-            tasks[i].status = .waiting
-            tasks[i].message = "上次中断，正在续传…"
-            changed = true
+        for i in tasks.indices where tasks[i].isPending {
+            if tasks[i].status == .uploading {
+                tasks[i].status = .waiting
+                tasks[i].message = "上次中断，正在续传…"
+                changed = true
+            }
+            if tasks[i].attempts > 0 { tasks[i].attempts = 0 }
         }
         if changed { persist() }
         pauseRequested = false
@@ -117,8 +132,13 @@ final class UploadManager: ObservableObject {
     /// 退出登录：停掉队列（任务与素材保留，同账号再登录时还能续）
     func suspend() {
         pauseRequested = true
-        worker?.cancel()
-        worker = nil
+        workerGeneration += 1
+        for w in workers { w.cancel() }
+        workers.removeAll()
+        workerCount = 0
+        activeIDs.removeAll()
+        retryAfter.removeAll()
+        parked.removeAll()
         running = false
         endBackgroundAssertion()
         tasks = []
@@ -334,8 +354,11 @@ final class UploadManager: ObservableObject {
     /// 手动「继续上传 / 全部重试」
     func retryAll() {
         guard accountId != nil else { return }
-        for i in tasks.indices where tasks[i].isPending && tasks[i].status == .waiting {
-            tasks[i].message = ""
+        retryAfter.removeAll()
+        parked.removeAll()
+        for i in tasks.indices where tasks[i].isPending {
+            tasks[i].attempts = 0
+            if tasks[i].status == .waiting { tasks[i].message = "" }
         }
         persist()
         pauseRequested = false
@@ -378,34 +401,83 @@ final class UploadManager: ObservableObject {
             running = false
             return
         }
-        guard accountId != nil, worker == nil else { return }
-        guard tasks.contains(where: { $0.isPending }) else {
-            running = false
+        guard accountId != nil else { return }
+        guard hasWork() else {
+            if workerCount == 0 { running = false }
             return
         }
         pauseRequested = false
-        stalled = false
         running = true
         beginBackgroundAssertion()
-        worker = Task { [weak self] in
-            await self?.drain()
-            self?.finish()
+        let workCount = tasks.filter { $0.isPending && !parked.contains($0.id) }.count
+        let target = min(Self.maxConcurrent, max(1, workCount))
+        while workerCount < target {
+            workerCount += 1
+            let gen = workerGeneration
+            let task = Task { @MainActor [weak self] in
+                await self?.workerLoop()
+                self?.workerExited(gen)
+            }
+            workers.append(task)
         }
     }
 
-    private func drain() async {
-        while !pauseRequested {
-            guard let next = tasks.first(where: { $0.isPending }) else { return }
-            let canContinue = await runOne(next.id)
-            if !canContinue {
-                stalled = true
-                return
-            }
+    /// 是否还有值得自动跑的待传任务（未完成且未被停在「待续传」）
+    private func hasWork() -> Bool {
+        tasks.contains { $0.isPending && !parked.contains($0.id) }
+    }
+
+    /// 挑一条现在就可以开传的任务：跳过正在传的、已停的、还没到重试时间的。
+    private func pickNextTask() -> String? {
+        let now = Date()
+        for t in tasks where t.isPending {
+            if activeIDs.contains(t.id) || parked.contains(t.id) { continue }
+            if let due = retryAfter[t.id], due > now { continue }
+            return t.id
         }
+        return nil
+    }
+
+    private func nextRetryDate() -> Date? {
+        var earliest: Date?
+        for t in tasks where t.isPending {
+            if activeIDs.contains(t.id) || parked.contains(t.id) { continue }
+            guard let due = retryAfter[t.id] else { continue }
+            if earliest == nil || due < earliest! { earliest = due }
+        }
+        return earliest
+    }
+
+    /// 一个上传 worker：并发数由 start() 控制（会员最多 3 个）。
+    private func workerLoop() async {
+        while !pauseRequested && appActive {
+            if let id = pickNextTask() {
+                activeIDs.insert(id)
+                retryAfter.removeValue(forKey: id)
+                let keepGoing = await runOneAttempt(id)
+                activeIDs.remove(id)
+                if !keepGoing && (pauseRequested || !appActive) { break }
+                continue
+            }
+            if let next = nextRetryDate() {
+                // 等最近一个退避到期的任务；分段睡以便 enqueue/前台恢复能及时响应
+                let wait = min(0.4, max(0.05, next.timeIntervalSinceNow))
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                continue
+            }
+            break
+        }
+    }
+
+    private func workerExited(_ gen: Int) {
+        guard gen == workerGeneration else { return }
+        workerCount = max(0, workerCount - 1)
+        if workerCount == 0 { finish() }
     }
 
     private func finish() {
-        worker = nil
+        workers.removeAll()
+        workerCount = 0
         running = false
         endBackgroundAssertion()
         if batchOK > 0 {
@@ -414,70 +486,94 @@ final class UploadManager: ObservableObject {
             onBatchDone?(n)
         }
         persist()
-        if stalled {
-            stalled = false
-            return
-        }
         // 干完一轮时又来了新任务（enqueue 撞上收尾）→ 接着跑，别让任务卡在等待
-        if !pauseRequested && tasks.contains(where: { $0.isPending }) {
+        if !pauseRequested && appActive && hasWork() {
             start()
         }
     }
 
-    /// 跑一条任务；返回 false 表示「现在不适合继续下一条了」（暂停/断网/掉登录）
-    private func runOne(_ id: String) async -> Bool {
-        for attempt in 1...Self.maxAttempts {
-            if pauseRequested || !appActive {
-                markWaiting(id, "已暂停，回到 App 后自动续传")
-                return false
-            }
-            mutate(id) { t in
-                t.status = .uploading
-                t.attempts += 1
-                t.message = attempt > 1 ? "第 \(attempt) 次尝试…" : ""
-            }
-            do {
-                let result = try await transfer(id)
-                apply(result, id)
-                // 没有结果（服务端没回话）也算一次未完成，不能立刻重来
-                if tasks.first(where: { $0.id == id })?.isPending == true { return false }
-                return true
-            } catch let f as Failure {
-                switch f {
-                case .inactive:
-                    markWaiting(id, "已暂停，回到 App 后自动续传")
-                    return false
-                case .unauthorized(let m):
-                    markWaiting(id, m.isEmpty ? "登录已过期，请重新登录" : m)
-                    pauseRequested = true
-                    return false
-                case .fatal(let m):
-                    mutate(id) { t in
-                        t.status = .failed
-                        t.progress = 1
-                        t.message = m
-                    }
-                    if let t = tasks.first(where: { $0.id == id }) { store.removePayload(t) }
-                    persist()
-                    return true
-                case .retryable(let m):
-                    guard attempt < Self.maxAttempts else {
-                        markWaiting(id, "\(m)；网络恢复后回到 App 会自动继续，也可以点「继续上传」")
-                        return false
-                    }
-                    let delay = min(20.0, pow(1.7, Double(attempt)))
-                    markWaiting(id, "\(m)，\(Int(delay)) 秒后重试…")
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                }
-            } catch is CancellationError {
-                markWaiting(id, "已暂停，回到 App 后自动续传")
-                return false
-            } catch {
-                markWaiting(id, error.localizedDescription)
-                return false
-            }
+    /// 跑一条任务的一次尝试。返回 false 表示「全局暂停/掉登录，先不继续」；
+    /// 单条失败只安排它自己的退避，其他任务继续上传，绝不卡住整个队列。
+    private func runOneAttempt(_ id: String) async -> Bool {
+        guard let task = tasks.first(where: { $0.id == id }), task.isPending else { return true }
+        if pauseRequested || !appActive {
+            markWaiting(id, "已暂停，回到 App 后自动续传")
+            return false
         }
-        return false
+        let attempt = task.attempts + 1
+        mutate(id) { t in
+            t.status = .uploading
+            t.attempts = attempt
+            t.message = attempt > 1 ? "第 \(attempt) 次尝试…" : ""
+        }
+        persist()
+        do {
+            let result = try await transfer(id)
+            apply(result, id)
+            // 没有结果（服务端没回话）也算一次未完成，稍后按退避重试
+            if tasks.first(where: { $0.id == id })?.isPending == true {
+                scheduleRetry(id, message: "服务端没给结果，稍后自动重试", attempt: attempt)
+            }
+            return true
+        } catch let f as Failure {
+            switch f {
+            case .inactive:
+                if tasks.first(where: { $0.id == id })?.isPending == true {
+                    markWaiting(id, "已暂停，回到 App 后自动续传")
+                }
+                return false
+            case .unauthorized(let m):
+                markWaiting(id, m.isEmpty ? "登录已过期，请重新登录" : m)
+                pauseRequested = true
+                return false
+            case .fatal(let m):
+                mutate(id) { t in
+                    t.status = .failed
+                    t.progress = 1
+                    t.message = m
+                }
+                if let t = tasks.first(where: { $0.id == id }) {
+                    store.removePayload(t)
+                    MediaDerivatives.remove(taskID: id)
+                }
+                persist()
+                notifyLocalChange()
+                return true
+            case .retryable(let m):
+                if attempt < Self.maxAttempts {
+                    let delay = min(20.0, pow(1.7, Double(attempt)))
+                    scheduleRetry(id, message: "\(m)，\(Int(delay.rounded())) 秒后重试…",
+                                  attempt: attempt, delay: delay)
+                } else {
+                    parked.insert(id)
+                    retryAfter.removeValue(forKey: id)
+                    markWaiting(id, "\(m)；已暂停自动重试，可点「继续上传」")
+                }
+                return true
+            }
+        } catch is CancellationError {
+            if tasks.first(where: { $0.id == id })?.isPending == true {
+                markWaiting(id, "已暂停，回到 App 后自动续传")
+            }
+            return false
+        } catch {
+            if attempt < Self.maxAttempts {
+                let delay = min(20.0, pow(1.7, Double(attempt)))
+                scheduleRetry(id, message: "\(error.localizedDescription)，\(Int(delay.rounded())) 秒后重试…",
+                              attempt: attempt, delay: delay)
+            } else {
+                parked.insert(id)
+                retryAfter.removeValue(forKey: id)
+                markWaiting(id, "\(error.localizedDescription)；已暂停自动重试，可点「继续上传」")
+            }
+            return true
+        }
+    }
+
+    private func scheduleRetry(_ id: String, message: String, attempt: Int, delay: TimeInterval? = nil) {
+        let d = delay ?? min(20.0, pow(1.7, Double(attempt)))
+        retryAfter[id] = Date().addingTimeInterval(d)
+        markWaiting(id, message)
     }
 
     private enum Failure: Error {
@@ -561,6 +657,7 @@ final class UploadManager: ObservableObject {
         var total = snap.totalChunks
         var received = Set(snap.received)
         var uploadedDerivatives = Set<String>()
+        var derivativeBytes: [String: Int] = [:]
 
         // 1) 有会话就先问服务端：完成了吗？传到第几片了？
         if let exist = uploadId {
@@ -575,11 +672,13 @@ final class UploadManager: ObservableObject {
                     total = again.totalChunks
                     received = Set(again.received ?? [])
                     uploadedDerivatives = Set(again.derivatives ?? [])
+                    derivativeBytes = again.derivativeSizes ?? [:]
                 } else {
                     chunkSize = st.chunkSize
                     total = st.totalChunks
                     received = Set(st.received ?? [])
                     uploadedDerivatives = Set(st.derivatives ?? [])
+                    derivativeBytes = st.derivativeSizes ?? [:]
                 }
             } catch let e as APIError {
                 if case .notFound = e {
@@ -655,18 +754,22 @@ final class UploadManager: ObservableObject {
         let prepared = try await MediaDerivatives.prepare(
             taskID: id, isVideo: snap.isVideo, sourceURL: fileURL,
             lat: cur.lat, lng: cur.lng, shotAt: cur.shotAt)
-        for part in prepared.files where !uploadedDerivatives.contains(part.kind) {
+        let partsToSend = prepared.files.filter { !uploadedDerivatives.contains($0.kind) }
+        for (partIndex, part) in partsToSend.enumerated() {
             if !tasks.contains(where: { $0.id == id }) { return nil }
             if pauseRequested { throw Failure.inactive }
+            let partSize = ((try? FileManager.default.attributesOfItem(atPath: part.url.path))?[.size] as? NSNumber)?.intValue ?? 0
+            let startAt = derivativeBytes[part.kind] ?? 0
             mutate(id) { t in
                 t.status = .uploading
-                t.progress = max(t.progress, 0.97)
-                t.message = "正在上传处理结果…"
+                t.progress = max(t.progress, 0.97 + Double(partIndex) / Double(max(1, partsToSend.count)) * 0.009)
+                t.message = "正在上传处理结果（\(partIndex + 1)/\(partsToSend.count)）…"
             }
             persist()
             do {
                 try await APIClient.shared.resumableDerivative(
-                    uploadId: session, kind: part.kind, fileURL: part.url, mimeType: part.mime)
+                    uploadId: session, kind: part.kind, fileURL: part.url, mimeType: part.mime,
+                    startOffset: startAt)
             } catch let e as APIError {
                 if case .conflict = e {
                     let st = try await APIClient.shared.resumableStatus(uploadId: session)
@@ -677,6 +780,12 @@ final class UploadManager: ObservableObject {
                 throw e
             }
             uploadedDerivatives.insert(part.kind)
+            derivativeBytes[part.kind] = partSize
+            mutate(id) { t in
+                t.progress = max(t.progress, 0.97 + Double(partIndex + 1) / Double(max(1, partsToSend.count)) * 0.009)
+                t.message = ""
+            }
+            persist()
         }
 
         // 5) 让服务端合并分片 + 落盘衍生文件 + 入库

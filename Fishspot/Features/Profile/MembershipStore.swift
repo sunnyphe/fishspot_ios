@@ -13,6 +13,7 @@ final class MembershipStore: ObservableObject {
 
     @Published private(set) var products: [Product] = []
     @Published private(set) var activeProductID: String?
+    @Published private(set) var activeExpirationDate: Date?
     @Published private(set) var loading = false
     @Published private(set) var purchasing = false
     @Published var message = ""
@@ -68,15 +69,20 @@ final class MembershipStore: ObservableObject {
 
     func refreshEntitlements() async {
         var active: String?
+        var expiry: Date?
         for await result in Transaction.currentEntitlements {
             guard let transaction = try? checkVerified(result) else { continue }
             guard transaction.revocationDate == nil else { continue }
-            if let expiry = transaction.expirationDate, expiry < Date() { continue }
+            if let exp = transaction.expirationDate, exp < Date() { continue }
             if transaction.productID == Self.monthlyID || transaction.productID == Self.yearlyID {
+                // 同时存在多月/多年时优先按年度会员展示
+                if active == Self.yearlyID, transaction.productID == Self.monthlyID { continue }
                 active = transaction.productID
+                expiry = transaction.expirationDate
             }
         }
         activeProductID = active
+        activeExpirationDate = expiry
         recomputeMembership()
     }
 

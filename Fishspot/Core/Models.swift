@@ -317,6 +317,7 @@ struct ResumableState: Codable {
     let chunkSize: Int
     let received: [Int]?
     let derivatives: [String]?
+    let derivativeSizes: [String: Int]?
     let result: UploadResult?
 }
 

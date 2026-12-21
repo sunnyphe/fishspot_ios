@@ -131,7 +131,6 @@ extension View {
 @MainActor
 struct AddToolbarButton: View {
     @EnvironmentObject var app: AppState
-    @ObservedObject private var uploads = UploadManager.shared
 
     var body: some View {
         Menu {
@@ -154,18 +153,6 @@ struct AddToolbarButton: View {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
-            }
-            .overlay(alignment: .topTrailing) {
-                if let badge = uploads.badgeText {
-                    Text(badge)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 14, minHeight: 14)
-                        .background(Theme.danger)
-                        .clipShape(Capsule())
-                        .offset(x: 4, y: -4)
-                }
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())

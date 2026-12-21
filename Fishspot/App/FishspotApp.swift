@@ -92,6 +92,7 @@ struct RootView: View {
                 }
                 UploadManager.shared.resumeFromBackground()
                 ShareManager.shared.resumeFromBackground()
+                SyncService.shared.retryProvisionalNamesIfNeeded(force: true)
                 app.processPendingShareIfNeeded()
             case .background:
                 DebugLog.info("App 进入后台")

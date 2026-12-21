@@ -8,6 +8,12 @@ import UIKit
 /// 相册详情页的全屏媒体查看器：照片与视频混排，左右滑动切换；
 /// 照片单击 / 下滑退出、长按保存到相册；视频滑入自动播放并带进度条，
 /// 左上角叉叉或下滑退出全屏。
+private struct PhotoEditSession: Identifiable {
+    let id = UUID()
+    let mediaKey: String
+    let image: UIImage
+}
+
 struct FullscreenMediaViewer: View {
     let medias: [MediaItem]
     @Binding var index: Int
@@ -17,21 +23,44 @@ struct FullscreenMediaViewer: View {
     @State private var draggingDown = false
     @State private var message: String?
     @State private var messageTask: Task<Void, Never>?
+    /// 正在旋转编辑的照片（覆盖在整个查看器上方，隐藏关闭按钮/页码并禁止翻页）
+    @State private var editingSession: PhotoEditSession?
+    /// 已确认旋转/翻转后的图片，长按保存时保存这个结果
+    @State private var editedImages: [String: UIImage] = [:]
+    /// 当前照片被放大时，禁掉下滑退出全屏，交给图片自己平移
+    @State private var photoZoomed = false
+
+    private var pageSelection: Binding<Int> {
+        Binding(get: { index }, set: { next in
+            if editingSession == nil { index = next }
+        })
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TabView(selection: $index) {
+            TabView(selection: pageSelection) {
                 ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
                     Group {
                         if pair.element.isVideo {
                             FullscreenVideoPage(media: pair.element,
                                                 isActive: pair.offset == index)
                         } else {
-                            FullscreenPhotoPage(media: pair.element,
-                                                onSingleTap: close,
-                                                onMessage: showMessage)
+                            FullscreenPhotoPage(
+                                media: pair.element,
+                                editedImage: editedImages[pair.element.key],
+                                isPageActive: pair.offset == index,
+                                onSingleTap: close,
+                                onMessage: showMessage,
+                                onBeginEdit: { img in
+                                    editingSession = PhotoEditSession(mediaKey: pair.element.key,
+                                                                      image: img)
+                                },
+                                onZoomChanged: { z in
+                                    if pair.offset == index { photoZoomed = z }
+                                }
+                            )
                         }
                     }
                     .tag(pair.offset)
@@ -40,39 +69,67 @@ struct FullscreenMediaViewer: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
             .offset(y: dragOffset)
+            .allowsHitTesting(editingSession == nil)
 
-            VStack(spacing: 0) {
-                HStack {
-                    Button {
-                        close()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(Circle())
+            // 顶部关闭/页码：编辑照片时让位给编辑器的「旋转 / 左右翻转 / ✓」
+            if editingSession == nil {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button {
+                            close()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭全屏")
+
+                        Spacer()
+
+                        if medias.indices.contains(index) {
+                            Text("\(index + 1) / \(medias.count)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Capsule())
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭全屏")
-
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
                     Spacer()
+                }
+                .opacity(max(0.25, 1 - Double(dragOffset) / 260))
+            }
 
-                    if medias.indices.contains(index) {
-                        Text("\(index + 1) / \(medias.count)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.45))
-                            .clipShape(Capsule())
+            if let session = editingSession {
+                FullscreenPhotoEditor(baseImage: session.image) { edited in
+                    editingSession = nil
+                    guard let edited else { return }
+                    editedImages[session.mediaKey] = edited
+                    guard let data = edited.jpegData(compressionQuality: 0.95) else {
+                        showMessage("已应用旋转")
+                        return
+                    }
+                    Task { @MainActor in
+                        do {
+                            try await PhotoLibrarySaver.save(data: data)
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                            showMessage("已保存到相册")
+                        } catch {
+                            UINotificationFeedbackGenerator().notificationOccurred(.error)
+                            showMessage("已应用旋转，保存失败：\(error.localizedDescription)")
+                        }
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                Spacer()
+                .transition(.opacity)
+                .zIndex(20)
             }
-            .opacity(max(0.25, 1 - Double(dragOffset) / 260))
 
             if let message {
                 VStack {
@@ -88,11 +145,15 @@ struct FullscreenMediaViewer: View {
                 }
                 .transition(.opacity)
                 .allowsHitTesting(false)
+                .zIndex(30)
             }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .simultaneousGesture(dismissDrag)
+        .onChange(of: index) { _ in
+            photoZoomed = false
+        }
         .onAppear {
             dragOffset = 0
             if medias.isEmpty {
@@ -101,12 +162,16 @@ struct FullscreenMediaViewer: View {
             }
             index = max(0, min(index, medias.count - 1))
         }
+        .onDisappear {
+            FullscreenAudio.deactivate()
+        }
     }
 
     /// 往下拖退出全屏；只有纵向位移明显大于横向位移时才接管，避免和左右翻页抢手势
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { v in
+                guard editingSession == nil, !photoZoomed else { return }
                 let dy = v.translation.height
                 let dx = v.translation.width
                 if !draggingDown {
@@ -116,7 +181,7 @@ struct FullscreenMediaViewer: View {
                 dragOffset = max(0, dy)
             }
             .onEnded { v in
-                guard draggingDown else { return }
+                guard draggingDown, editingSession == nil, !photoZoomed else { return }
                 draggingDown = false
                 let shouldClose = dragOffset > 110 || v.predictedEndTranslation.height > 220
                 if shouldClose {
@@ -151,6 +216,23 @@ struct FullscreenMediaViewer: View {
 // MARK: - 本机/远端素材解析
 
 enum FullscreenMediaResolver {
+    enum PhotoSource: Equatable {
+        /// 本机原片（队列里的原始文件，或之前存进原图档案的那一份）
+        case localOriginal(URL)
+        /// 本机兼容版（本地缓存的预览图/封面）
+        case localCompatible(URL)
+        /// 远端兼容版（/uploads 的 view 图）
+        case remoteCompatible(String)
+
+        var cacheKey: String {
+            switch self {
+            case .localOriginal(let u): return "orig|\(u.path)"
+            case .localCompatible(let u): return "local|\(u.path)"
+            case .remoteCompatible(let p): return "remote|\(p)"
+            }
+        }
+    }
+
     /// 本机已有的原片：队列里还没上传完的原始素材，或之前落进原图档案的那一份
     static func localOriginalURL(for media: MediaItem) -> URL? {
         if let p = media.localPath, !p.isEmpty,
@@ -165,16 +247,20 @@ enum FullscreenMediaResolver {
         return LocalPreview.videoPreviewURL(mediaUuid: media.uuid ?? "")
     }
 
-    /// 照片全屏展示源：优先本机原图，其次本机封面/压缩版，最后远端兼容版
-    static func photoSource(for media: MediaItem) -> (path: String?, localPath: String?) {
+    /// 照片全屏展示源：优先本机原图，其次本机兼容版，最后远端兼容版。
+    /// 返回具体来源，保存时按「当前展示的是什么就保存什么」取字节。
+    static func photoSource(for media: MediaItem) -> PhotoSource? {
         if let orig = localOriginalURL(for: media) {
-            return (nil, orig.path)
+            return .localOriginal(orig)
         }
         if let poster = media.localPoster, !poster.isEmpty,
            FileManager.default.fileExists(atPath: poster) {
-            return (nil, poster)
+            return .localCompatible(URL(fileURLWithPath: poster))
         }
-        return (media.viewPath, nil)
+        if let view = media.viewPath, !view.isEmpty {
+            return .remoteCompatible(view)
+        }
+        return nil
     }
 }
 
@@ -183,70 +269,246 @@ enum FullscreenMediaResolver {
 @MainActor
 private struct FullscreenPhotoPage: View {
     let media: MediaItem
+    let editedImage: UIImage?
+    let isPageActive: Bool
     let onSingleTap: () -> Void
     let onMessage: (String) -> Void
+    let onBeginEdit: (UIImage) -> Void
+    let onZoomChanged: (Bool) -> Void
 
     @State private var image: UIImage?
+    @State private var source: FullscreenMediaResolver.PhotoSource?
     @State private var errorText: String?
     @State private var attempt = 0
     @State private var saving = false
+    @State private var showMenu = false
+    @State private var preparingEdit = false
+
+    // 缩放/平移
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var containerSize: CGSize = .zero
+
+    private var displayImage: UIImage? { editedImage ?? image }
+    private var isZoomed: Bool { scale > 1.01 }
 
     var body: some View {
-        ZStack {
-            Color.black
+        GeometryReader { geo in
+            ZStack {
+                Color.black
 
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorText {
-                VStack(spacing: 10) {
-                    Text(errorText)
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.75))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                    Button {
-                        attempt += 1
-                    } label: {
-                        Text("点此重试")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.16))
-                            .clipShape(Capsule())
+                if let img = displayImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.9), value: scale)
+                } else if let errorText {
+                    VStack(spacing: 10) {
+                        Text(errorText)
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                        Button {
+                            attempt += 1
+                        } label: {
+                            Text("点此重试")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.16))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    ProgressView().tint(.white)
                 }
-            } else {
-                ProgressView().tint(.white)
+
+                if preparingEdit {
+                    ProgressView().tint(.white)
+                        .padding(14)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Circle())
+                }
+
+                if showMenu { menuOverlay }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .onAppear { containerSize = geo.size }
+            .onChange(of: geo.size) { containerSize = $0 }
+            .gesture(
+                ExclusiveGesture(
+                    LongPressGesture(minimumDuration: 0.45),
+                    TapGesture()
+                ).onEnded { value in
+                    switch value {
+                    case .first:
+                        guard !showMenu, !preparingEdit else { return }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showMenu = true
+                    case .second:
+                        if showMenu {
+                            showMenu = false
+                        } else if isZoomed {
+                            resetZoom(animated: true)
+                        } else {
+                            onSingleTap()
+                        }
+                    }
+                }
+            )
+            .highPriorityGesture(panGesture, including: (isZoomed && !showMenu) ? .all : .none)
+            .simultaneousGesture(zoomGesture, including: showMenu ? .none : .all)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .gesture(
-            ExclusiveGesture(
-                LongPressGesture(minimumDuration: 0.45),
-                TapGesture()
-            ).onEnded { value in
-                switch value {
-                case .first:
-                    savePhoto()
-                case .second:
-                    onSingleTap()
-                }
-            }
-        )
         .task(id: "\(media.key)|\(attempt)") {
             await load()
         }
+        .onChange(of: editedImage.map { ObjectIdentifier($0) }) { _ in
+            resetZoom(animated: false)
+        }
+        .onChange(of: scale) { s in
+            if isPageActive { onZoomChanged(s > 1.01) }
+        }
+        .onDisappear {
+            if isPageActive { onZoomChanged(false) }
+        }
     }
+
+    // MARK: 长按菜单
+
+    private var menuOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .contentShape(Rectangle())
+                .onTapGesture { showMenu = false }
+
+            VStack(spacing: 0) {
+                menuRow(title: "保存", icon: "square.and.arrow.down") {
+                    showMenu = false
+                    savePhoto()
+                }
+                Rectangle()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(height: 0.6)
+                    .padding(.horizontal, 16)
+                menuRow(title: "旋转", icon: "rotate.right") {
+                    showMenu = false
+                    startEditing()
+                }
+            }
+            .frame(width: 190)
+            .background(Color(white: 0.17))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+        .zIndex(5)
+    }
+
+    private func menuRow(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 22)
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 16)
+            .frame(height: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 缩放与平移
+
+    private var zoomGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                let next = min(max(1, lastScale * value), 5)
+                scale = next
+            }
+            .onEnded { _ in
+                if scale < 1.03 {
+                    resetZoom(animated: true)
+                } else {
+                    clampOffset()
+                    lastScale = scale
+                    lastOffset = offset
+                    if isPageActive { onZoomChanged(true) }
+                }
+            }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { v in
+                guard isZoomed, !showMenu else { return }
+                offset = CGSize(width: lastOffset.width + v.translation.width,
+                                height: lastOffset.height + v.translation.height)
+                clampOffset()
+            }
+            .onEnded { _ in
+                guard isZoomed else { return }
+                clampOffset()
+                lastOffset = offset
+            }
+    }
+
+    private func clampOffset() {
+        let imgSize = displayImage?.size ?? .zero
+        guard imgSize.width > 1, imgSize.height > 1,
+              containerSize.width > 1, containerSize.height > 1 else {
+            offset = .zero
+            return
+        }
+        let fit = min(containerSize.width / imgSize.width, containerSize.height / imgSize.height)
+        let shownW = imgSize.width * fit
+        let shownH = imgSize.height * fit
+        let maxX = max(0, (shownW * scale - containerSize.width) / 2)
+        let maxY = max(0, (shownH * scale - containerSize.height) / 2)
+        offset.width = min(max(offset.width, -maxX), maxX)
+        offset.height = min(max(offset.height, -maxY), maxY)
+    }
+
+    private func resetZoom(animated: Bool) {
+        let apply = {
+            scale = 1
+            lastScale = 1
+            offset = .zero
+            lastOffset = .zero
+        }
+        if animated {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) { apply() }
+        } else {
+            apply()
+        }
+        if isPageActive { onZoomChanged(false) }
+    }
+
+    // MARK: 加载
 
     private func load() async {
         let src = FullscreenMediaResolver.photoSource(for: media)
-        let key = "fs-full|\(media.key)|\(src.path ?? "")|\(src.localPath ?? "")"
+        source = src
+        guard let src else {
+            errorText = "图片加载失败"
+            return
+        }
+        let key = "fs-full|\(media.key)|\(src.cacheKey)"
         if let cached = ImageCache.shared.image(for: key) {
             image = cached
             errorText = nil
@@ -256,12 +518,12 @@ private struct FullscreenPhotoPage: View {
         errorText = nil
         do {
             var loaded: UIImage?
-            if let local = src.localPath, !local.isEmpty {
-                let url = URL(fileURLWithPath: local)
+            switch src {
+            case .localOriginal(let url), .localCompatible(let url):
                 loaded = await Task.detached(priority: .userInitiated) {
                     Self.decode(fileURL: url)
                 }.value
-            } else if let path = src.path, !path.isEmpty {
+            case .remoteCompatible(let path):
                 if let file = LocalPreview.existingPhotoPreview(path: path) {
                     loaded = await Task.detached(priority: .userInitiated) {
                         Self.decode(fileURL: file)
@@ -279,6 +541,7 @@ private struct FullscreenPhotoPage: View {
             if let loaded {
                 ImageCache.shared.store(loaded, for: key)
                 image = loaded
+                resetZoom(animated: false)
             } else {
                 errorText = "图片加载失败"
             }
@@ -289,23 +552,23 @@ private struct FullscreenPhotoPage: View {
         }
     }
 
-    nonisolated private static func decode(data: Data) -> UIImage? {
+    nonisolated private static func decode(data: Data, maxPixel: CGFloat = 2800) -> UIImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
         }
-        return decode(src)
+        return decode(src, maxPixel: maxPixel)
     }
 
-    nonisolated private static func decode(fileURL: URL) -> UIImage? {
+    nonisolated private static func decode(fileURL: URL, maxPixel: CGFloat = 2800) -> UIImage? {
         guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
-        return decode(src)
+        return decode(src, maxPixel: maxPixel)
     }
 
-    nonisolated private static func decode(_ src: CGImageSource) -> UIImage? {
+    nonisolated private static func decode(_ src: CGImageSource, maxPixel: CGFloat = 2800) -> UIImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2800,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
             return nil
@@ -313,13 +576,25 @@ private struct FullscreenPhotoPage: View {
         return UIImage(cgImage: cg)
     }
 
+    // MARK: 保存 / 编辑
+
     private func savePhoto() {
         guard !saving else { return }
         saving = true
         onMessage("正在保存…")
+        let edited = editedImage
+        let src = source
         Task { @MainActor in
             do {
-                let data = try await loadSaveData()
+                let data: Data
+                if let edited {
+                    guard let d = edited.jpegData(compressionQuality: 0.95) else {
+                        throw PhotoLibrarySaver.SaveError.noData
+                    }
+                    data = d
+                } else {
+                    data = try await loadSaveData(source: src)
+                }
                 try await PhotoLibrarySaver.save(data: data)
                 saving = false
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -332,17 +607,18 @@ private struct FullscreenPhotoPage: View {
         }
     }
 
-    /// 保存原图优先；没有原图时保存当前展示的兼容版
-    private func loadSaveData() async throws -> Data {
-        if let orig = FullscreenMediaResolver.localOriginalURL(for: media),
-           let data = try? Data(contentsOf: orig), !data.isEmpty {
-            return data
+    /// 按当前展示源保存：原图就存原图字节，兼容版就存兼容版字节
+    private func loadSaveData(source: FullscreenMediaResolver.PhotoSource?) async throws -> Data {
+        guard let src = source ?? FullscreenMediaResolver.photoSource(for: media) else {
+            throw PhotoLibrarySaver.SaveError.noData
         }
-        if let poster = media.localPoster, !poster.isEmpty,
-           let data = try? Data(contentsOf: URL(fileURLWithPath: poster)), !data.isEmpty {
+        switch src {
+        case .localOriginal(let url), .localCompatible(let url):
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                throw PhotoLibrarySaver.SaveError.noData
+            }
             return data
-        }
-        if let path = media.viewPath, !path.isEmpty {
+        case .remoteCompatible(let path):
             if let file = LocalPreview.existingPhotoPreview(path: path),
                let data = try? Data(contentsOf: file), !data.isEmpty {
                 return data
@@ -350,7 +626,177 @@ private struct FullscreenPhotoPage: View {
             _ = await APIClient.shared.ensureFreshMediaToken()
             return try await APIClient.shared.mediaData(path: path)
         }
-        throw PhotoLibrarySaver.SaveError.noData
+    }
+
+    private func startEditing() {
+        guard !preparingEdit else { return }
+        guard let fallback = editedImage ?? image else {
+            onMessage("图片还没加载完成")
+            return
+        }
+        guard editedImage == nil, let src = source else {
+            onBeginEdit(fallback)
+            return
+        }
+        preparingEdit = true
+        Task {
+            var chosen = fallback
+            switch src {
+            case .localOriginal(let url), .localCompatible(let url):
+                if let full = await Task.detached(priority: .userInitiated) {
+                    Self.decode(fileURL: url, maxPixel: 4096)
+                }.value {
+                    chosen = full
+                }
+            case .remoteCompatible:
+                break
+            }
+            guard !Task.isCancelled else { preparingEdit = false; return }
+            preparingEdit = false
+            if isPageActive { onBeginEdit(chosen) }
+        }
+    }
+}
+
+// MARK: - 旋转 / 左右翻转编辑器
+
+@MainActor
+private struct FullscreenPhotoEditor: View {
+    let baseImage: UIImage
+    /// nil 表示没有改动（直接点了 ✓），不保存
+    let onConfirm: (UIImage?) -> Void
+
+    @State private var turns = 0
+    @State private var flipped = false
+    @State private var preview: UIImage?
+    @State private var rendering = false
+    @State private var token = 0
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            GeometryReader { geo in
+                ZStack {
+                    if let img = preview ?? baseImage {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                    if rendering {
+                        ProgressView().tint(.white)
+                    }
+                }
+            }
+            .ignoresSafeArea()
+
+            VStack {
+                HStack(spacing: 10) {
+                    editorButton(title: "旋转", icon: "rotate.right") {
+                        turns = (turns + 1) % 4
+                        renderPreview()
+                    }
+                    editorButton(title: "左右翻转", icon: "arrow.left.and.right") {
+                        flipped.toggle()
+                        renderPreview()
+                    }
+                    Spacer(minLength: 6)
+                    Button {
+                        confirm()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Theme.primary.opacity(rendering ? 0.5 : 1))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rendering)
+                    .accessibilityLabel("确定")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                Spacer()
+            }
+        }
+        .onAppear { preview = baseImage }
+    }
+
+    private func editorButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 36)
+            .background(Color.black.opacity(0.55))
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func renderPreview() {
+        token += 1
+        let current = token
+        let t = turns
+        let f = flipped
+        if t == 0 && !f {
+            preview = baseImage
+            rendering = false
+            return
+        }
+        rendering = true
+        let base = baseImage
+        Task.detached(priority: .userInitiated) {
+            let out = Self.rotateFlip(base, turns: t, flip: f)
+            await MainActor.run {
+                guard current == token else { return }
+                preview = out ?? base
+                rendering = false
+            }
+        }
+    }
+
+    private func confirm() {
+        guard !rendering else { return }
+        if turns == 0 && !flipped {
+            onConfirm(nil)
+            return
+        }
+        let img = preview ?? Self.rotateFlip(baseImage, turns: turns, flip: flipped)
+        onConfirm(img)
+    }
+
+    nonisolated private static func rotateFlip(_ image: UIImage, turns: Int, flip: Bool) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let w = cg.width
+        let h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        let swapped = turns % 2 == 1
+        let outW = swapped ? h : w
+        let outH = swapped ? w : h
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
+        let upright = UIImage(cgImage: cg, scale: 1, orientation: .up)
+        return renderer.image { ctx in
+            let c = ctx.cgContext
+            c.translateBy(x: CGFloat(outW) / 2, y: CGFloat(outH) / 2)
+            if flip { c.scaleBy(x: -1, y: 1) }
+            c.rotate(by: CGFloat(turns) * .pi / 2)
+            upright.draw(in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2,
+                                    width: CGFloat(w), height: CGFloat(h)))
+        }
     }
 }
 
@@ -380,6 +826,24 @@ private enum PhotoLibrarySaver {
 }
 
 // MARK: - 视频页
+
+/// 全屏视频播放时使用 playback 音频会话：不受静音键影响，有声音；
+/// 相册详情里非全屏播放由 VideoSurface 显式 isMuted = true。
+enum FullscreenAudio {
+    static func activate() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            try session.setActive(true)
+        } catch {
+            DebugLog.warn("全屏视频音频会话配置失败：\(error.localizedDescription)")
+        }
+    }
+
+    static func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+}
 
 @MainActor
 private final class FullscreenPlayerModel: ObservableObject {
@@ -440,7 +904,10 @@ private final class FullscreenPlayerModel: ObservableObject {
     }
 
     private func start(url: URL) {
+        FullscreenAudio.activate()
         let p = AVPlayer(url: url)
+        p.isMuted = false
+        p.volume = 1
         player = p
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
@@ -682,7 +1149,7 @@ private struct FullscreenVideoPage: View {
     }
 }
 
-private struct PlayerLayerView: UIViewRepresentable {
+struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
 
     func makeUIView(context: Context) -> PlayerContainerView {

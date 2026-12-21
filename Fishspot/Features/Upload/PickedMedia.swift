@@ -1,8 +1,11 @@
+import AVFoundation
 import CoreTransferable
 import Foundation
+import ImageIO
 import Photos
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 从相册选中、已经落到临时目录的一项素材。
@@ -103,25 +106,186 @@ enum MediaImporter {
                            size: size, displayName: name, spotUuid: nil, shotAt: nil)
     }
 
-    /// 直接从 PHAsset 导出原片到临时目录（自定义选择器 / 拍照流程用）：
-    /// 走 PHAssetResourceManager 边下边写文件，iCloud 素材也不会整段读进内存。
+    /// 从 PHAsset 导出「当前版本」到临时目录（自定义选择器 / 拍照流程用）。
+    ///
+    /// 关键：不能用 PHAssetResourceManager 直接拿原始资源——那会绕过用户在系统相册里
+    /// 做过的旋转、裁剪、翻转等手动调整，导进来的方向就会和相册里看到的不一致。
+    /// - 照片：requestImageDataAndOrientation + version = .current，拿到调整后的图与方向；
+    /// - 视频：未调整时仍按文件流导出（保留轨道 preferredTransform，内存占用稳定）；
+    ///   有手动调整时用 requestExportSession + version = .current 导出带调整的当前版本。
     static func load(asset: PHAsset, fallbackName: String) async -> PickedMedia? {
         let resources = PHAssetResource.assetResources(for: asset)
-        guard let resource = resources.first(where: { $0.type == .photo || $0.type == .video })
-            ?? resources.first(where: { $0.type == .fullSizePhoto || $0.type == .fullSizeVideo })
-            ?? resources.first else { return nil }
-
-        let rawName = resource.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = resources.first?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = rawName.isEmpty ? fallbackName : rawName
-        var isVideo = asset.mediaType == .video
-        if resource.type == .video || resource.type == .fullSizeVideo { isVideo = true }
+        let coord = asset.location?.coordinate
 
-        let declared = UTType(resource.uniformTypeIdentifier)
-        var ext = (name as NSString).pathExtension.lowercased()
-        if ext.isEmpty || ext.count > 6 {
-            ext = (declared?.preferredFilenameExtension ?? (isVideo ? "mov" : "jpg")).lowercased()
+        if asset.mediaType == .video {
+            if asset.hasAdjustments,
+               let exported = await exportCurrentVideo(asset: asset, preferredExt: (name as NSString).pathExtension.lowercased()) {
+                return makePicked(url: exported.url, ext: exported.ext, mime: exported.mime,
+                                  isVideo: true, name: name, asset: asset, coord: coord)
+            }
+            if let video = await loadVideoResource(resources: resources, name: name) {
+                return makePicked(url: video.url, ext: video.ext, mime: video.mime,
+                                  isVideo: true, name: name, asset: asset, coord: coord)
+            }
+            // 资源直出不可用时再尝试导出当前版本（比如某些云端/编辑过的资源）
+            if let exported = await exportCurrentVideo(asset: asset, preferredExt: (name as NSString).pathExtension.lowercased()) {
+                return makePicked(url: exported.url, ext: exported.ext, mime: exported.mime,
+                                  isVideo: true, name: name, asset: asset, coord: coord)
+            }
+            return nil
         }
-        let mime = declared?.preferredMIMEType ?? (isVideo ? "video/quicktime" : "image/jpeg")
+
+        // 照片：优先导出当前版本（含相册里的手动旋转/裁剪/翻转）
+        if let photo = await loadCurrentPhoto(asset: asset, resources: resources, name: name) {
+            return makePicked(url: photo.url, ext: photo.ext, mime: photo.mime,
+                              isVideo: false, name: name, asset: asset, coord: coord)
+        }
+        // 兜底：当前版本导出失败时退回原始资源，至少保证能导入
+        if let fallback = await loadPhotoResource(resources: resources, name: name) {
+            return makePicked(url: fallback.url, ext: fallback.ext, mime: fallback.mime,
+                              isVideo: false, name: name, asset: asset, coord: coord)
+        }
+        return nil
+    }
+
+    private static func makePicked(url: URL, ext: String, mime: String, isVideo: Bool,
+                                   name: String, asset: PHAsset,
+                                   coord: CLLocationCoordinate2D?) -> PickedMedia? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        var media = PickedMedia(url: url, ext: ext, mime: mime, isVideo: isVideo,
+                                size: size, displayName: name, spotUuid: nil,
+                                shotAt: asset.creationDate, noGps: false)
+        media.sourceAssetId = asset.localIdentifier
+        media.lat = coord?.latitude
+        media.lng = coord?.longitude
+        return media
+    }
+
+    // MARK: - 照片
+
+    private static func loadCurrentPhoto(asset: PHAsset, resources: [PHAssetResource],
+                                         name: String) async -> (url: URL, ext: String, mime: String)? {
+        let options = PHImageRequestOptions()
+        options.version = .current
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .none
+        options.isNetworkAccessAllowed = true
+
+        let result: (Data, String?, CGImagePropertyOrientation)? = await withCheckedContinuation { cont in
+            let once = ResumeOnce(cont)
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) {
+                data, dataUTI, orientation, info in
+                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                let failed = info?[PHImageErrorKey] != nil
+                if let data, !data.isEmpty {
+                    once.resume((data, dataUTI, orientation))
+                    return
+                }
+                if cancelled || failed {
+                    once.resume(nil)
+                }
+                // 否则可能是 iCloud 下载进度/降级帧，等最终结果
+            }
+        }
+        guard let (rawData, rawUTI, orientation) = result else { return nil }
+
+        var data = rawData
+        var uti = rawUTI ?? resources.first(where: {
+            $0.type == .photo || $0.type == .fullSizePhoto
+        })?.uniformTypeIdentifier ?? "public.jpeg"
+
+        // 极少数格式（如 PNG）没有 EXIF orientation 字段，方向只由回调的 orientation 给出；
+        // 这种情况下按方向重新渲染成正常的 JPEG，避免下游读出来方向不对。
+        if orientation != .up, !hasExifOrientation(data) {
+            if let normalized = normalizeOrientation(data: data, orientation: orientation) {
+                data = normalized
+                uti = "public.jpeg"
+            }
+        }
+
+        let declared = UTType(uti)
+        var ext = (declared?.preferredFilenameExtension ?? "").lowercased()
+        if ext.isEmpty || ext.count > 6 {
+            ext = ((name as NSString).pathExtension.lowercased())
+        }
+        if ext.isEmpty || ext.count > 6 { ext = "jpg" }
+        let mime = declared?.preferredMIMEType
+            ?? (ext == "jpg" || ext == "jpeg" ? "image/jpeg" : "application/octet-stream")
+
+        let dst = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fs-pick-\(UUID().uuidString).\(ext)")
+        try? FileManager.default.removeItem(at: dst)
+        do {
+            try data.write(to: dst, options: .atomic)
+        } catch {
+            return nil
+        }
+        return (dst, ext, mime)
+    }
+
+    private static func hasExifOrientation(_ data: Data) -> Bool {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            return false
+        }
+        let o = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return o > 1 && o <= 8
+    }
+
+    private static func normalizeOrientation(data: Data, orientation: CGImagePropertyOrientation) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let uiOrientation: UIImage.Orientation
+        switch orientation {
+        case .up: uiOrientation = .up
+        case .upMirrored: uiOrientation = .upMirrored
+        case .down: uiOrientation = .down
+        case .downMirrored: uiOrientation = .downMirrored
+        case .left: uiOrientation = .left
+        case .leftMirrored: uiOrientation = .leftMirrored
+        case .right: uiOrientation = .right
+        case .rightMirrored: uiOrientation = .rightMirrored
+        @unknown default: uiOrientation = .up
+        }
+        let img = UIImage(cgImage: cg, scale: 1, orientation: uiOrientation)
+        let swapped: Bool
+        switch uiOrientation {
+        case .left, .right, .leftMirrored, .rightMirrored: swapped = true
+        default: swapped = false
+        }
+        let outSize = swapped
+            ? CGSize(width: cg.height, height: cg.width)
+            : CGSize(width: cg.width, height: cg.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: outSize, format: format)
+        let out = renderer.image { _ in
+            img.draw(in: CGRect(origin: .zero, size: outSize))
+        }
+        return out.jpegData(compressionQuality: 0.95)
+    }
+
+    // MARK: - 视频
+
+    private static func loadVideoResource(resources: [PHAssetResource], name: String)
+        async -> (url: URL, ext: String, mime: String)? {
+        guard let resource = resources.first(where: { $0.type == .video || $0.type == .fullSizeVideo })
+            ?? resources.first else { return nil }
+        var ext = (name as NSString).pathExtension.lowercased()
+        let declared = UTType(resource.uniformTypeIdentifier)
+        if ext.isEmpty || ext.count > 6 {
+            ext = (declared?.preferredFilenameExtension ?? "mov").lowercased()
+        }
+        let mime = declared?.preferredMIMEType
+            ?? (ext == "mp4" ? "video/mp4" : "video/quicktime")
 
         let dst = FileManager.default.temporaryDirectory
             .appendingPathComponent("fs-pick-\(UUID().uuidString).\(ext)")
@@ -129,7 +293,6 @@ enum MediaImporter {
 
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
-        // 直接让系统按文件流写盘，不经过 Data 回调；大视频/批量导入时内存占用稳定
         let ok: Bool = await withCheckedContinuation { cont in
             PHAssetResourceManager.default().writeData(
                 for: resource, toFile: dst, options: options
@@ -143,20 +306,114 @@ enum MediaImporter {
             }
         }
         guard ok else { return nil }
-        let attrs = try? FileManager.default.attributesOfItem(atPath: dst.path)
-        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-        guard size > 0 else {
-            try? FileManager.default.removeItem(at: dst)
-            return nil
+        return (dst, ext, mime)
+    }
+
+    private static func loadPhotoResource(resources: [PHAssetResource], name: String)
+        async -> (url: URL, ext: String, mime: String)? {
+        guard let resource = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto })
+            ?? resources.first else { return nil }
+        let declared = UTType(resource.uniformTypeIdentifier)
+        var ext = (name as NSString).pathExtension.lowercased()
+        if ext.isEmpty || ext.count > 6 {
+            ext = (declared?.preferredFilenameExtension ?? "jpg").lowercased()
         }
-        let coord = asset.location?.coordinate
-        var media = PickedMedia(url: dst, ext: ext, mime: mime, isVideo: isVideo,
-                                size: size, displayName: name, spotUuid: nil,
-                                shotAt: asset.creationDate, noGps: false)
-        media.sourceAssetId = asset.localIdentifier
-        media.lat = coord?.latitude
-        media.lng = coord?.longitude
-        return media
+        let mime = declared?.preferredMIMEType ?? "image/jpeg"
+        let dst = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fs-pick-\(UUID().uuidString).\(ext)")
+        try? FileManager.default.removeItem(at: dst)
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let ok: Bool = await withCheckedContinuation { cont in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: dst, options: options) { error in
+                if error != nil {
+                    try? FileManager.default.removeItem(at: dst)
+                    cont.resume(returning: false)
+                } else {
+                    cont.resume(returning: true)
+                }
+            }
+        }
+        guard ok else { return nil }
+        return (dst, ext, mime)
+    }
+
+    private static func exportCurrentVideo(asset: PHAsset, preferredExt: String)
+        async -> (url: URL, ext: String, mime: String)? {
+        let options = PHVideoRequestOptions()
+        options.version = .current
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+
+        // 先试不重新编码的 Passthrough（快、保持原分辨率），失败再退回最高质量重编码
+        for preset in [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality] {
+            let session: AVAssetExportSession? = await withCheckedContinuation { cont in
+                let once = ResumeOnce(cont)
+                PHImageManager.default().requestExportSession(
+                    forVideo: asset, options: options, exportPreset: preset
+                ) { session, _ in
+                    once.resume(session)
+                }
+            }
+            guard let session else { continue }
+
+            let preferred: AVFileType = (preferredExt == "mp4") ? .mp4 : .mov
+            let chosen: AVFileType
+            if session.supportedFileTypes.contains(preferred) {
+                chosen = preferred
+            } else if session.supportedFileTypes.contains(.mov) {
+                chosen = .mov
+            } else if session.supportedFileTypes.contains(.mp4) {
+                chosen = .mp4
+            } else if let first = session.supportedFileTypes.first {
+                chosen = first
+            } else {
+                continue
+            }
+            let ext = (chosen == .mp4) ? "mp4" : "mov"
+            let mime = (chosen == .mp4) ? "video/mp4" : "video/quicktime"
+            let dst = FileManager.default.temporaryDirectory
+                .appendingPathComponent("fs-pick-\(UUID().uuidString).\(ext)")
+            try? FileManager.default.removeItem(at: dst)
+
+            session.outputURL = dst
+            session.outputFileType = chosen
+            session.shouldOptimizeForNetworkUse = true
+            let ok: Bool = await withCheckedContinuation { cont in
+                let once = ResumeOnce(cont)
+                session.exportAsynchronously {
+                    once.resume(session.status == .completed)
+                }
+            }
+            if ok, FileManager.default.fileExists(atPath: dst.path) {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: dst.path)
+                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                if size > 0 { return (dst, ext, mime) }
+            }
+            try? FileManager.default.removeItem(at: dst)
+        }
+        return nil
+    }
+
+    private final class ResumeOnce<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        private let cont: CheckedContinuation<T, Never>
+
+        init(_ cont: CheckedContinuation<T, Never>) {
+            self.cont = cont
+        }
+
+        func resume(_ value: T) {
+            lock.lock()
+            if done {
+                lock.unlock()
+                return
+            }
+            done = true
+            lock.unlock()
+            cont.resume(returning: value)
+        }
     }
 
     /// 只取原始文件名，不导出数据（做去重 / 已有判断用）

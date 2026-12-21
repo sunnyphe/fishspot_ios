@@ -122,7 +122,7 @@ final class APIClient {
         guard token != nil else { return false }
         struct Me: Decodable { let mediaToken: String? }
         do {
-            let me: Me = try await get("/api/me")
+            let me: Me = try await get("/api/me", attempts: 2, timeout: 10)
             if let mt = me.mediaToken, !mt.isEmpty {
                 mediaToken = mt
                 return true
@@ -336,13 +336,15 @@ final class APIClient {
         }
     }
 
-    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [],
+                           attempts: Int = 3, timeout: TimeInterval? = nil) async throws -> T {
         var comps = URLComponents(url: url(path), resolvingAgainstBaseURL: false)
         if !query.isEmpty { comps?.queryItems = query }
         guard let u = comps?.url else { throw APIError.network("地址错误") }
         var req = URLRequest(url: u)
         req.httpMethod = "GET"
-        return try decode(try await send(req, attempts: 3))
+        if let timeout { req.timeoutInterval = timeout }
+        return try decode(try await send(req, attempts: attempts))
     }
 
     @discardableResult
@@ -553,7 +555,9 @@ final class APIClient {
     func captchaChallenge() async throws -> CaptchaChallenge {
         var req = URLRequest(url: url("/api/auth/challenge"))
         req.httpMethod = "GET"
-        let data = try await send(req, attempts: 3)
+        // 挑战图接口正常几十毫秒；不要再按 15s×3 次把登录页挂住，快速失败让用户点重试
+        req.timeoutInterval = 8
+        let data = try await send(req, attempts: 1)
         if let c = try? JSONDecoder().decode(CaptchaChallenge.self, from: data) { return c }
         let json = try? JSONSerialization.jsonObject(with: data)
         guard let obj = json as? [String: Any],
@@ -641,51 +645,98 @@ final class APIClient {
         return try decode(try await send(req, attempts: 3, retryable: true))
     }
 
-    /// 上传 App 本机生成好的缩略图/浏览图/封面/720p 播放版（服务器只落盘，不解码不转码）。
-    func resumableDerivative(uploadId: String, kind: String, fileURL: URL,
-                             mimeType: String) async throws {
-        let path = "/api/upload/resumable/\(uploadId)/derivative/\(kind)"
-        var req = URLRequest(url: url(path))
-        req.httpMethod = "PUT"
-        req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 300
-        if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+    private struct DerivativeAck: Decodable {
+        let ok: Bool?
+        let kind: String?
+        let size: Int?
+        let complete: Bool?
+    }
 
-        var lastError: Error = APIError.network("上传处理结果失败，请稍后再试")
-        for i in 0..<3 {
-            if i > 0 { try? await Task.sleep(nanoseconds: UInt64(700_000_000 * i)) }
+    /// 上传 App 本机生成好的缩略图/浏览图/封面/720p 播放版（服务器只落盘，不解码不转码）。
+    ///
+    /// 视频播放版可能几百 MB，不能一次整段 PUT：按 4MB 分片带 offset/total 续传，
+    /// 每一片服务端幂等落盘到 `.uploading`，断线重试会从服务端已有位置继续，
+    /// 最后一片到达后服务端再校验格式并原子改名为正式文件。
+    func resumableDerivative(uploadId: String, kind: String, fileURL: URL,
+                             mimeType: String, startOffset: Int = 0,
+                             onProgress: ((_ uploaded: Int, _ total: Int) -> Void)? = nil) async throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let total = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        guard total > 0 else { throw APIError.server("处理结果为空") }
+        let chunkSize = 4 * 1024 * 1024
+        var offset = max(0, min(startOffset, total))
+        var conflicts = 0
+
+        func putPart(offset: Int, data: Data) async throws -> DerivativeAck? {
+            var comps = URLComponents(
+                url: self.url("/api/upload/resumable/\(uploadId)/derivative/\(kind)"),
+                resolvingAgainstBaseURL: false)
+            comps?.queryItems = [
+                URLQueryItem(name: "offset", value: String(offset)),
+                URLQueryItem(name: "total", value: String(total)),
+            ]
+            guard let u = comps?.url else { throw APIError.network("地址错误") }
+            var req = URLRequest(url: u)
+            req.httpMethod = "PUT"
+            req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 120
+            req.httpBody = data
+            let resp = try await self.send(req, attempts: 3, retryable: true)
+            return try? JSONDecoder().decode(DerivativeAck.self, from: resp)
+        }
+
+        while true {
+            if Task.isCancelled { throw CancellationError() }
+            let remaining = total - offset
+            let len = min(chunkSize, max(0, remaining))
+            let data: Data
+            if len > 0 {
+                data = try Self.readFileSlice(fileURL, offset: offset, length: len)
+            } else {
+                data = Data()
+            }
             do {
-                let (data, response) = try await session.upload(for: req, fromFile: fileURL)
-                guard let http = response as? HTTPURLResponse else {
-                    throw APIError.network("上传响应异常")
+                let ack = try await putPart(offset: offset, data: data)
+                let next = offset + len
+                if ack?.complete == true || next >= total {
+                    onProgress?(total, total)
+                    return
                 }
-                if http.statusCode == 200 { return }
-                if http.statusCode >= 500 {
-                    lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
+                offset = min(total, max(next, ack?.size ?? next))
+                onProgress?(offset, total)
+            } catch let e as APIError {
+                if case .conflict = e {
+                    conflicts += 1
+                    if conflicts > 5 { throw e }
+                    // 服务端临时文件被清理或 offset 不匹配：查状态后按服务端已有进度继续
+                    let st = try await resumableStatus(uploadId: uploadId)
+                    if st.status != "uploading" { return }
+                    if st.derivatives?.contains(kind) == true { return }
+                    let serverOffset = st.derivativeSizes?[kind] ?? 0
+                    offset = max(0, min(serverOffset, total))
                     continue
                 }
-                throw classify(data, code: http.statusCode, authed: true)
-            } catch let e as URLError {
-                if e.code == .cancelled { throw CancellationError() }
-                lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
-                if i == 2 { throw lastError }
-            } catch let e as APIError {
                 throw e
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = APIError.network(error.localizedDescription)
-                if i == 2 { throw lastError }
             }
         }
-        throw lastError
+    }
+
+    private static func readFileSlice(_ url: URL, offset: Int, length: Int) throws -> Data {
+        let fh = try FileHandle(forReadingFrom: url)
+        defer { try? fh.close() }
+        try fh.seek(toOffset: UInt64(offset))
+        let data = try fh.read(upToCount: length) ?? Data()
+        guard data.count == length else {
+            throw APIError.network("读取处理结果失败，请重试")
+        }
+        return data
     }
 
     /// 合并分片并入库：原片与衍生文件都由 App 本机处理完成，服务端只合并、落盘、入库。
     func resumableComplete(uploadId: String, meta: MediaDerivatives.Meta? = nil) async throws -> ResumableDone {
         var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)/complete"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 180
+        req.timeoutInterval = 300
         if let meta {
             var body: [String: Any] = [
                 "clientProcessed": true,

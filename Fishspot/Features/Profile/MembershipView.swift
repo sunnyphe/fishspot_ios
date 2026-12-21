@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// 「我的 → 成为会员」：非会员与会员权益对比 + 月付 / 年付订阅
+/// 「我的 → 成为会员 / 会员中心」：
+/// 非会员展示权益对比与月付 / 年付订阅；已是会员时切换为会员状态页，
+/// 月度会员额外给出「订阅年度会员」的入口。
 @MainActor
 struct MembershipView: View {
     @ObservedObject private var store = MembershipStore.shared
@@ -8,12 +10,29 @@ struct MembershipView: View {
     private let monthlyFallback = "¥4.99 / 月"
     private let yearlyFallback = "¥49.99 / 年"
 
+    private var isMonthlyMember: Bool {
+        store.activeProductID == MembershipStore.monthlyID
+    }
+
+    private var isYearlyMember: Bool {
+        store.activeProductID == MembershipStore.yearlyID
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                heroCard
-                compareCard
-                plansSection
+                if store.isMember {
+                    memberHeroCard
+                    memberStatusCard
+                    if isMonthlyMember {
+                        upgradeCard
+                    }
+                } else {
+                    heroCard
+                    compareCard
+                    plansSection
+                }
+
                 if !store.message.isEmpty {
                     Text(store.message)
                         .font(.system(size: 12.5))
@@ -32,20 +51,21 @@ struct MembershipView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(store.purchasing)
-
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
             .padding(.bottom, 30)
         }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle("成为会员")
+        .navigationTitle(store.isMember ? "会员中心" : "成为会员")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await store.load()
             await store.refreshEntitlements()
         }
     }
+
+    // MARK: - 非会员
 
     private var heroCard: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -58,30 +78,30 @@ struct MembershipView: View {
             .frame(width: 50, height: 50)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(store.isMember ? "小包钓点会员" : "成为小包钓点会员")
+                Text("成为小包钓点会员")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
-                if store.isMember {
-                    Text("会员权益已生效：相册自动云端同步。")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(.white.opacity(0.9))
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text("开通后即可使用云端同步，照片视频在手机与云端自动保持一致。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [Theme.primary, Theme.primaryDark],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
+        .background(heroBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: Theme.primaryDark.opacity(0.25), radius: 12, x: 0, y: 6)
+    }
+
+    private var heroBackground: LinearGradient {
+        LinearGradient(
+            colors: [Theme.primary, Theme.primaryDark],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     private var compareCard: some View {
@@ -93,7 +113,6 @@ struct MembershipView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
 
-            // 表头
             HStack {
                 Text("权益")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,7 +156,7 @@ struct MembershipView: View {
 
     private var plansSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(store.isMember ? "会员订阅" : "选择订阅方式")
+            Text("选择订阅方式")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(Theme.ink)
                 .padding(.horizontal, 4)
@@ -221,5 +240,195 @@ struct MembershipView: View {
                 .stroke(badge != nil ? Theme.primary.opacity(0.55) : Theme.line, lineWidth: 1)
         )
         .shadow(color: Theme.ink.opacity(0.06), radius: 8, x: 0, y: 3)
+    }
+
+    // MARK: - 会员
+
+    private var planLabel: String {
+        if isYearlyMember { return "年度会员" }
+        if isMonthlyMember { return "月度会员" }
+        return "会员已开通"
+    }
+
+    private var memberHeroCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    Circle().fill(Color.white.opacity(0.24))
+                    Image(systemName: "crown.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(Color(red: 1.0, green: 0.89, blue: 0.55))
+                }
+                .frame(width: 50, height: 50)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("小包钓点会员")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("云端同步已开启，感谢你的支持。")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.92))
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(planLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                Text("已生效")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.2))
+                    .clipShape(Capsule())
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Color.black.opacity(0.16))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.80, green: 0.46, blue: 0.12), Theme.primaryDark],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Theme.primaryDark.opacity(0.28), radius: 12, x: 0, y: 6)
+    }
+
+    private var memberStatusCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("我的会员权益")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Theme.ink)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+
+            memberBenefitRow(icon: "icloud.fill",
+                             title: "云端同步",
+                             value: "已开启",
+                             tint: Theme.ok)
+
+            Divider().padding(.horizontal, 14)
+
+            memberBenefitRow(icon: "creditcard.fill",
+                             title: "当前方案",
+                             value: planLabel,
+                             tint: Theme.primary)
+
+            if store.activeProductID != nil, let expiry = store.activeExpirationDate {
+                Divider().padding(.horizontal, 14)
+                memberBenefitRow(icon: "calendar",
+                                 title: "有效期至",
+                                 value: Self.dateText(expiry),
+                                 tint: Theme.ink2)
+            } else if store.serverMember && store.activeProductID == nil {
+                Divider().padding(.horizontal, 14)
+                memberBenefitRow(icon: "person.crop.circle.badge.checkmark",
+                                 title: "开通方式",
+                                 value: "小包钓点账号",
+                                 tint: Theme.ink2)
+            }
+        }
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Theme.ink.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+
+    private func memberBenefitRow(icon: String, title: String, value: String, tint: Color) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(Theme.primary)
+                .frame(width: 24)
+            Text(title)
+                .font(.system(size: 13.5))
+                .foregroundColor(Theme.ink)
+            Spacer(minLength: 0)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 50)
+    }
+
+    /// 月度会员：突出展示可订阅为年度会员的按钮
+    private var upgradeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("订阅年度会员")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Theme.ink)
+                        Text("更划算")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.primary)
+                            .clipShape(Capsule())
+                    }
+                    Text("当前为按月订阅，订阅年度会员后折合约 ¥4.17 / 月。")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.ink2)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Text(priceText(id: MembershipStore.yearlyID, fallback: yearlyFallback))
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(Theme.primaryDark)
+            }
+
+            Button {
+                Task { await store.purchase(MembershipStore.yearlyID) }
+            } label: {
+                HStack(spacing: 6) {
+                    if store.purchasing {
+                        ProgressView().tint(.white)
+                    }
+                    Text("订阅为年度会员")
+                        .font(.system(size: 14.5, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(Theme.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(store.purchasing)
+
+            Text("订阅将通过 App Store 处理；如需取消原月度订阅，可在系统「订阅」中管理。")
+                .font(.system(size: 11))
+                .foregroundColor(Theme.ink2)
+                .lineSpacing(2)
+        }
+        .padding(14)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Theme.primary.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Theme.ink.opacity(0.06), radius: 8, x: 0, y: 3)
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
     }
 }
