@@ -289,19 +289,19 @@ private struct FullscreenPhotoPage: View {
         }
     }
 
-    private static func decode(data: Data) -> UIImage? {
+    nonisolated private static func decode(data: Data) -> UIImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
         }
         return decode(src)
     }
 
-    private static func decode(fileURL: URL) -> UIImage? {
+    nonisolated private static func decode(fileURL: URL) -> UIImage? {
         guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
         return decode(src)
     }
 
-    private static func decode(_ src: CGImageSource) -> UIImage? {
+    nonisolated private static func decode(_ src: CGImageSource) -> UIImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
