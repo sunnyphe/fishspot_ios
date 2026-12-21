@@ -296,7 +296,7 @@ struct AlbumView: View {
             Image(systemName: "fish")
                 .font(.system(size: 34))
                 .foregroundColor(Theme.ink2.opacity(0.35))
-            Text(app.query.isEmpty ? "还没有钓点，点右上角「＋」添加第一处鱼获" : "没有匹配「\(app.query)」的钓点")
+            Text(emptyText)
                 .font(.system(size: 13))
                 .foregroundColor(Theme.ink2)
                 .multilineTextAlignment(.center)
@@ -304,6 +304,12 @@ struct AlbumView: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 70)
         .padding(.horizontal, 30)
+    }
+
+    private var emptyText: String {
+        let q = app.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if app.filter == "星标" && q.isEmpty { return "无星标相册" }
+        return q.isEmpty ? "还没有钓点，点右上角「＋」添加第一处鱼获" : "没有匹配「\(app.query)」的钓点"
     }
 
     private func open(_ spot: Spot) {

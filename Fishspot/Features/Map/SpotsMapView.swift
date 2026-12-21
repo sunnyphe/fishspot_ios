@@ -25,6 +25,17 @@ struct SpotsMapView: View {
     /// 定位到我（只有用户点按钮才请求权限）
     @ObservedObject private var locator = UserLocation.shared
     @State private var showLocationAlert = false
+    /// 地图实际占用的屏幕区域与底部浮层顶边（全局坐标）：
+    /// 选中钓点后把地图中心偏移到浮层上方的可视区域，避免钓点被「钓点分布」面板遮住
+    @State private var mapFrame: CGRect = .zero
+    @State private var overlayTopY: CGFloat = 0
+
+    /// 底部浮层从屏幕底部遮住的高度（地图是全屏的，含底部安全区）
+    private var focusBottomInset: CGFloat {
+        guard mapFrame.height > 0, overlayTopY > 0 else { return 0 }
+        let inset = mapFrame.maxY - overlayTopY
+        return max(0, min(inset, mapFrame.height * 0.7))
+    }
 
     private var pinned: [Spot] {
         app.filteredSpots.filter { $0.coordinate != nil }
@@ -44,6 +55,7 @@ struct SpotsMapView: View {
                 focusToken: focusToken,
                 focusSpan: focusSpan,
                 focusKeepsZoom: focusKeepsZoom,
+                focusBottomInset: focusBottomInset,
                 initialCenter: MapCameraStore.lastCenter,
                 initialSpan: MapCameraStore.lastSpan ?? 12000,
                 onRegionChange: { center, span in
@@ -65,39 +77,48 @@ struct SpotsMapView: View {
                 withAnimation(.easeOut(duration: 0.18)) { selected = spot }
             }
             .ignoresSafeArea(edges: .bottom)
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: MapFrameKey.self, value: geo.frame(in: .global))
+            })
 
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
 
-                // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
-                if app.openedSpot == nil && adjust == nil {
-                    HStack {
-                        Spacer()
-                        locateButton
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                }
-
-                if app.openedSpot == nil {
-                    if let session = adjust {
-                        // 传值 + 闭包回写：面板不持有 Binding，
-                        // 退出动画期间 adjust 变成 nil 也不会有强制解包
-                        MapAdjustPanel(
-                            session: session,
-                            onPick: { m in updateAdjust { $0.pick(m) } },
-                            onRestore: { updateAdjust { $0.restore() } },
-                            onCancel: stopAdjust,
-                            onSave: saveAdjust
-                        )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else {
-                        if let spot = selected, !listOpen {
-                            card(spot)
+                VStack(spacing: 0) {
+                    // 右下角：定位到我（浮在卡片/列表上方，不跟着底部面板走）
+                    if app.openedSpot == nil && adjust == nil {
+                        HStack {
+                            Spacer()
+                            locateButton
                         }
-                        listPanel
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                    }
+
+                    if app.openedSpot == nil {
+                        if let session = adjust {
+                            // 传值 + 闭包回写：面板不持有 Binding，
+                            // 退出动画期间 adjust 变成 nil 也不会有强制解包
+                            MapAdjustPanel(
+                                session: session,
+                                onPick: { m in updateAdjust { $0.pick(m) } },
+                                onRestore: { updateAdjust { $0.restore() } },
+                                onCancel: stopAdjust,
+                                onSave: saveAdjust
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else {
+                            if let spot = selected, !listOpen {
+                                card(spot)
+                            }
+                            listPanel
+                        }
                     }
                 }
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: OverlayTopKey.self,
+                                           value: geo.frame(in: .global).minY)
+                })
             }
             // 底部悬浮胶囊标签栏高 58 + 上下留白，把地图上的卡片/面板整体抬到它上方
             .padding(.bottom, 64)
@@ -111,6 +132,17 @@ struct SpotsMapView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("小包钓点只在地图页定位到你附近。请在「设置 → 隐私与安全性 → 定位服务」里允许小包钓点使用定位。")
+        }
+        .onPreferenceChange(MapFrameKey.self) { frame in
+            if abs(frame.minX - mapFrame.minX) > 0.5
+                || abs(frame.minY - mapFrame.minY) > 0.5
+                || abs(frame.width - mapFrame.width) > 0.5
+                || abs(frame.height - mapFrame.height) > 0.5 {
+                mapFrame = frame
+            }
+        }
+        .onPreferenceChange(OverlayTopKey.self) { top in
+            if abs(top - overlayTopY) > 0.5 { overlayTopY = top }
         }
         .onAppear { applyFocusIfNeeded() }
         .onChange(of: app.focusSpotKey) { _ in applyFocusIfNeeded() }
@@ -524,5 +556,22 @@ struct SpotsMapView: View {
         let start = t.index(t.startIndex, offsetBy: 5)
         let end = t.index(t.startIndex, offsetBy: 16)
         return String(t[start..<end])
+    }
+}
+
+
+/// 地图区域在屏幕上的位置（全局坐标）
+private struct MapFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = nextValue()
+    }
+}
+
+/// 底部浮层（定位按钮 + 卡片 / 钓点分布 / 坐标调整面板）的顶边 y 坐标
+private struct OverlayTopKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }

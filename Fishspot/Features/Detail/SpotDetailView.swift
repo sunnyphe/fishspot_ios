@@ -15,6 +15,8 @@ struct SpotDetailView: View {
     @ObservedObject private var uploads = UploadManager.shared
 
     @State private var index = 0
+    /// 全屏媒体查看器（照片单击进入；视频点右上角「全屏」进入）
+    @State private var fullscreen = false
     @State private var route: EditRoute?
     @State private var confirmDeleteSpot = false
     @State private var pendingDeleteMedia: MediaItem?
@@ -61,6 +63,9 @@ struct SpotDetailView: View {
         }
         .sheet(item: $sharePayload) { payload in
             ActivityShareSheet(items: payload.items)
+        }
+        .fullScreenCover(isPresented: $fullscreen) {
+            FullscreenMediaViewer(medias: medias, index: $index)
         }
         .confirmationDialog("删除后不可恢复，确定删除「\(spot.name)」整个相册？",
                             isPresented: $confirmDeleteSpot,
@@ -271,11 +276,40 @@ struct SpotDetailView: View {
         ZStack {
             TabView(selection: $index) {
                 ForEach(Array(medias.enumerated()), id: \.element.key) { pair in
-                    page(pair.element, isCurrent: pair.offset == index)
+                    stagePage(pair.element, offset: pair.offset)
                         .tag(pair.offset)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+
+            // 视频：右上角全屏按钮（照片直接点一下即可进入全屏）
+            if let m = current, m.isVideo {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            fullscreen = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("全屏")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("全屏播放")
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+            }
 
             // 底部只留两样：左边「原图」，右边页码。左右切换靠滑动，不再放箭头
             VStack {
@@ -398,6 +432,21 @@ struct SpotDetailView: View {
             || media.poster_key?.isEmpty == false
         let localCompressed = media.localPoster?.isEmpty == false && localFileURL(media) != nil
         return serverCompressed || localCompressed
+    }
+
+    /// 主图页：照片点一下进入全屏；视频不接管点击，交给播放器控件和右上角全屏按钮
+    @ViewBuilder
+    private func stagePage(_ media: MediaItem, offset: Int) -> some View {
+        if media.isVideo {
+            page(media, isCurrent: offset == index)
+        } else {
+            page(media, isCurrent: offset == index)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    index = offset
+                    fullscreen = true
+                }
+        }
     }
 
     @ViewBuilder

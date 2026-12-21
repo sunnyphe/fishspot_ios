@@ -61,11 +61,13 @@ struct MembershipView: View {
                 Text(store.isMember ? "小包钓点会员" : "成为小包钓点会员")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
-                Text(store.isMember ? "会员权益已生效：相册自动远端同步。" : "非会员也可在本机管理相册与素材；开通会员解锁远端同步。")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.white.opacity(0.9))
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if store.isMember {
+                    Text("会员权益已生效：相册自动云端同步。")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -107,7 +109,7 @@ struct MembershipView: View {
             .padding(.vertical, 8)
             .background(Theme.bg)
 
-            compareRow(title: "远端同步", free: "不支持", pro: "支持")
+            compareRow(title: "云端同步", free: "不支持", pro: "支持")
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

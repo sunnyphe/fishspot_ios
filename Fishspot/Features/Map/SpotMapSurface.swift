@@ -70,6 +70,8 @@ struct SpotMapSurface: UIViewRepresentable {
     /// 只平移、不改缩放：为 true 时走 `setCenter`，
     /// 避免「米数 → 经纬度跨度」来回换算把用户的缩放级别磨掉一点。
     var focusKeepsZoom: Bool = false
+    /// 底部浮层遮住的高度（点）：居中的钓点要落在浮层上方的可视区域中央
+    var focusBottomInset: CGFloat = 0
     /// 上次离开地图时的中心与缩放：重建地图后先恢复到这里，再叠加本次的居中请求
     var initialCenter: CLLocationCoordinate2D? = nil
     var initialSpan: CLLocationDistance = 12000
@@ -101,6 +103,22 @@ struct SpotMapSurface: UIViewRepresentable {
     /// 当前底图坐标 → 业务坐标（WGS-84）
     private func wgsCoordinate(from c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
         ChinaCoord.fromMap(c)
+    }
+
+    /// 保持当前缩放，只平移中心，让 `target` 落在「底部浮层上方」区域的正中。
+    /// 用当前地图投影直接换算屏幕点，避免米/经纬度换算引入误差。
+    private func adjustedCenter(for target: CLLocationCoordinate2D, in mv: MKMapView,
+                                bottomInset: CGFloat) -> CLLocationCoordinate2D {
+        let bounds = mv.bounds
+        guard bounds.height > 0, bounds.width > 0, bottomInset > 0 else { return target }
+        let targetPoint = mv.convert(target, toPointTo: mv)
+        let visibleHeight = max(1, bounds.height - bottomInset)
+        let desiredY = visibleHeight / 2
+        let centerPoint = CGPoint(
+            x: bounds.midX + (targetPoint.x - bounds.midX),
+            y: bounds.midY + (targetPoint.y - desiredY)
+        )
+        return mv.convert(centerPoint, toCoordinateFrom: mv)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -186,12 +204,26 @@ struct SpotMapSurface: UIViewRepresentable {
             coordinator.lastFocusToken = focusToken
             coordinator.didCenter = true
             let point = mapCoordinate(f)
+            let inset = max(0, min(focusBottomInset, mv.bounds.height * 0.7))
             if focusKeepsZoom {
-                // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span
-                mv.setCenter(point, animated: true)
+                // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span。
+                // 底部分布面板展开时会遮住屏幕下半部，把目标点放到面板上方的可视区中央。
+                let center = adjustedCenter(for: point, in: mv, bottomInset: inset)
+                mv.setCenter(center, animated: true)
             } else {
+                let base = MKCoordinateRegion(center: point,
+                                              latitudinalMeters: focusSpan,
+                                              longitudinalMeters: focusSpan)
+                var center = point
+                if inset > 0, mv.bounds.height > 0 {
+                    let frac = Double(inset / 2 / mv.bounds.height)
+                    center = CLLocationCoordinate2D(
+                        latitude: point.latitude - base.span.latitudeDelta * frac,
+                        longitude: point.longitude
+                    )
+                }
                 mv.setRegion(
-                    MKCoordinateRegion(center: point, latitudinalMeters: focusSpan, longitudinalMeters: focusSpan),
+                    MKCoordinateRegion(center: center, span: base.span),
                     animated: true
                 )
             }
