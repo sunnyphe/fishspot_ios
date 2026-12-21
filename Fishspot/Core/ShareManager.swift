@@ -298,22 +298,13 @@ final class ShareManager: ObservableObject {
     }
 
     private func ensurePoster(task: ShareUploadTask) async throws -> (url: URL, path: String) {
-        let sourcePath = resolveSourcePath(for: task)
-        if let p = task.posterPath, fm.fileExists(atPath: p) {
-            // 照片原图直接作为封面源时，转成真正的 JPEG 低清封面
-            if p == task.sourcePath || p == sourcePath {
-                let dst = posterDir.appendingPathComponent("\(safeName(task.token))_\(safeName(task.uid)).jpg")
-                if fm.fileExists(atPath: dst.path) { return (dst, dst.path) }
-                try await ShareConversion.makeJPEG(source: URL(fileURLWithPath: p),
-                                                   maxPixel: 720, quality: 0.72, destination: dst)
-                return (dst, dst.path)
-            }
-            return (URL(fileURLWithPath: p), p)
-        }
-        guard let sourcePath else { throw APIError.server("分享素材源文件已丢失") }
+        // 服务端不再处理/缩放封面：这里统一生成一张 ≤720px 的 JPEG 再上传
         let dst = posterDir.appendingPathComponent("\(safeName(task.token))_\(safeName(task.uid)).jpg")
         if fm.fileExists(atPath: dst.path) {
             return (dst, dst.path)
+        }
+        guard let sourcePath = resolveSourcePath(for: task) else {
+            throw APIError.server("分享素材源文件已丢失")
         }
         let src = URL(fileURLWithPath: sourcePath)
         if task.isVideo {

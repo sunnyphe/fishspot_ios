@@ -84,6 +84,7 @@ final class UploadManager: ObservableObject {
         tasks = loaded
         store.save(tasks, accountId: acc)
         store.vacuum(accountId: acc, keeping: tasks)
+        MediaDerivatives.prune(keeping: Set(tasks.filter { $0.isPending }.map { $0.id }))
         // 本机缓存只留压缩版：超了按最久没用删（封面/720p 都在这一个目录里）
         Task.detached(priority: .utility) { LocalPreview.enforceQuota() }
         // 上次没来得及生成封面的（例如刚导入就被杀掉），这次补上
@@ -148,6 +149,7 @@ final class UploadManager: ObservableObject {
                 mediaUuid: pick.mediaUuid ?? "",
                 // 用户确认过「照样导入」：服务端才允许收这条没坐标的素材
                 allowNoGps: pick.noGps,
+                lat: pick.lat, lng: pick.lng,
                 sourceAssetId: pick.sourceAssetId
             )
 
@@ -284,7 +286,7 @@ final class UploadManager: ObservableObject {
         case .waiting:
             return ("待续传（回到 App 自动继续）", t.progress)
         case .processing:
-            return ("服务器正在处理", max(t.progress, 0.98))
+            return ("正在处理素材…", max(t.progress, 0.01))
         case .ok:
             return includeFinished ? ("已上传，正在同步", 1) : nil
         default:
@@ -344,6 +346,7 @@ final class UploadManager: ObservableObject {
     func cancel(_ id: String) {
         guard let t = tasks.first(where: { $0.id == id }) else { return }
         store.removePayload(t)
+        MediaDerivatives.remove(taskID: id)
         if let mediaUuid = t.mediaUuid {
             LocalPreview.removePoster(mediaUuid: mediaUuid)
         }
@@ -524,6 +527,29 @@ final class UploadManager: ObservableObject {
             persist()
         }
 
+        // 本地先处理素材：照片生成 thumb(640)/view(1920) JPEG，视频生成封面(720)与 720p H.264/AAC MP4。
+        // 服务端只合并原片 + 落盘衍生文件 + 入库，不再用 Pillow/ffmpeg 处理大素材。
+        if !MediaDerivatives.isPrepared(taskID: id, isVideo: snap.isVideo) {
+            mutate(id) { t in
+                t.status = .processing
+                t.progress = max(t.progress, 0.01)
+                t.message = "正在本机处理素材…"
+            }
+            notifyLocalChange()
+            persist()
+            let prepared = try await MediaDerivatives.prepare(
+                taskID: id, isVideo: snap.isVideo, sourceURL: fileURL,
+                lat: snap.lat, lng: snap.lng, shotAt: snap.shotAt)
+            mutate(id) { t in
+                t.lat = prepared.meta.lat
+                t.lng = prepared.meta.lng
+                t.status = .uploading
+                t.message = ""
+            }
+            persist()
+            if pauseRequested || !appActive { throw Failure.inactive }
+        }
+
         // 本地钓点必须先落到服务端：否则 init 时服务端找不到它，会按坐标另建一个
         if let spotUuid = snap.spotUuid, !spotUuid.isEmpty {
             let synced = await SyncService.shared.ensureSpotSynced(uuid: spotUuid)
@@ -534,6 +560,7 @@ final class UploadManager: ObservableObject {
         var chunkSize = snap.chunkSize > 0 ? snap.chunkSize : Self.fallbackChunkSize
         var total = snap.totalChunks
         var received = Set(snap.received)
+        var uploadedDerivatives = Set<String>()
 
         // 1) 有会话就先问服务端：完成了吗？传到第几片了？
         if let exist = uploadId {
@@ -547,10 +574,12 @@ final class UploadManager: ObservableObject {
                     chunkSize = again.chunkSize
                     total = again.totalChunks
                     received = Set(again.received ?? [])
+                    uploadedDerivatives = Set(again.derivatives ?? [])
                 } else {
                     chunkSize = st.chunkSize
                     total = st.totalChunks
                     received = Set(st.received ?? [])
+                    uploadedDerivatives = Set(st.derivatives ?? [])
                 }
             } catch let e as APIError {
                 if case .notFound = e {
@@ -620,16 +649,46 @@ final class UploadManager: ObservableObject {
             persist()
         }
 
-        // 4) 让服务端合并 + 抽 GPS + 生成缩略图/转码
+        // 4) 上传本机生成好的衍生文件（缩略图/浏览图/视频封面/720p 播放版）
+        if !tasks.contains(where: { $0.id == id }) { return nil }
+        let cur = tasks.first(where: { $0.id == id }) ?? snap
+        let prepared = try await MediaDerivatives.prepare(
+            taskID: id, isVideo: snap.isVideo, sourceURL: fileURL,
+            lat: cur.lat, lng: cur.lng, shotAt: cur.shotAt)
+        for part in prepared.files where !uploadedDerivatives.contains(part.kind) {
+            if !tasks.contains(where: { $0.id == id }) { return nil }
+            if pauseRequested { throw Failure.inactive }
+            mutate(id) { t in
+                t.status = .uploading
+                t.progress = max(t.progress, 0.97)
+                t.message = "正在上传处理结果…"
+            }
+            persist()
+            do {
+                try await APIClient.shared.resumableDerivative(
+                    uploadId: session, kind: part.kind, fileURL: part.url, mimeType: part.mime)
+            } catch let e as APIError {
+                if case .conflict = e {
+                    let st = try await APIClient.shared.resumableStatus(uploadId: session)
+                    if st.status == "completed" { return st.result }
+                    if st.status == "processing" { return try await waitProcessing(session) }
+                    throw Failure.retryable("上传状态同步中，马上继续")
+                }
+                throw e
+            }
+            uploadedDerivatives.insert(part.kind)
+        }
+
+        // 5) 让服务端合并分片 + 落盘衍生文件 + 入库
         if !tasks.contains(where: { $0.id == id }) { return nil }
         mutate(id) { t in
             t.status = .processing
             t.progress = 0.98
-            t.message = "服务器正在合并分片…"
+            t.message = "正在完成入库…"
         }
         persist()
         do {
-            let done = try await APIClient.shared.resumableComplete(uploadId: session)
+            let done = try await APIClient.shared.resumableComplete(uploadId: session, meta: prepared.meta)
             if done.status == "completed" { return done.result }
             guard let r = try await waitProcessing(session) else {
                 throw Failure.retryable("服务器还在处理，稍后自动继续")
@@ -656,7 +715,7 @@ final class UploadManager: ObservableObject {
             if st.status != "processing" { return nil }
             mutate(uploadId: uploadId) { t in
                 t.progress = min(0.99, max(t.progress, 0.98))
-                t.message = "服务器正在处理…"
+                t.message = "正在完成入库…"
             }
         }
         return nil
@@ -704,6 +763,7 @@ final class UploadManager: ObservableObject {
                 store.removePayload(t)
             }
         }
+        MediaDerivatives.remove(taskID: id)
         if finishedOK { batchOK += 1 }
         persist()
         // 状态变了：相册里这条素材的「待上传 xx%」要立刻更新

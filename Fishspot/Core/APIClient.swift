@@ -641,12 +641,66 @@ final class APIClient {
         return try decode(try await send(req, attempts: 3, retryable: true))
     }
 
-    /// 合并分片并入库：服务端要把分片拼回文件、抽 EXIF/GPS、生成缩略图与转码，
-    /// 大视频会比较久，超时给到 180 秒。
-    func resumableComplete(uploadId: String) async throws -> ResumableDone {
+    /// 上传 App 本机生成好的缩略图/浏览图/封面/720p 播放版（服务器只落盘，不解码不转码）。
+    func resumableDerivative(uploadId: String, kind: String, fileURL: URL,
+                             mimeType: String) async throws {
+        let path = "/api/upload/resumable/\(uploadId)/derivative/\(kind)"
+        var req = URLRequest(url: url(path))
+        req.httpMethod = "PUT"
+        req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 300
+        if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+
+        var lastError: Error = APIError.network("上传处理结果失败，请稍后再试")
+        for i in 0..<3 {
+            if i > 0 { try? await Task.sleep(nanoseconds: UInt64(700_000_000 * i)) }
+            do {
+                let (data, response) = try await session.upload(for: req, fromFile: fileURL)
+                guard let http = response as? HTTPURLResponse else {
+                    throw APIError.network("上传响应异常")
+                }
+                if http.statusCode == 200 { return }
+                if http.statusCode >= 500 {
+                    lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
+                    continue
+                }
+                throw classify(data, code: http.statusCode, authed: true)
+            } catch let e as URLError {
+                if e.code == .cancelled { throw CancellationError() }
+                lastError = APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
+                if i == 2 { throw lastError }
+            } catch let e as APIError {
+                throw e
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = APIError.network(error.localizedDescription)
+                if i == 2 { throw lastError }
+            }
+        }
+        throw lastError
+    }
+
+    /// 合并分片并入库：原片与衍生文件都由 App 本机处理完成，服务端只合并、落盘、入库。
+    func resumableComplete(uploadId: String, meta: MediaDerivatives.Meta? = nil) async throws -> ResumableDone {
         var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)/complete"))
         req.httpMethod = "POST"
         req.timeoutInterval = 180
+        if let meta {
+            var body: [String: Any] = [
+                "clientProcessed": true,
+                "shotAt": meta.shotAt,
+                "duration": meta.duration,
+                "pxW": meta.pxW,
+                "pxH": meta.pxH,
+            ]
+            if let lat = meta.lat, let lng = meta.lng {
+                body["lat"] = lat
+                body["lng"] = lng
+            }
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
         return try decode(try await send(req, attempts: 2))
     }
 }

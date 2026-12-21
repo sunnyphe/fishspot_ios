@@ -2,7 +2,7 @@
 
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.10.28**（`MARKETING_VERSION = 1.10.28`）
+- 版本：**v1.10.30**（`MARKETING_VERSION = 1.10.30`）
 - 双版本（v1.10.27 起）：
   - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
     接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
@@ -46,8 +46,8 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两
 2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.28-unsigned.ipa`，
-   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.28-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.30-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.30-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 15 以上）：
@@ -228,7 +228,8 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `POST /api/upload/resumable/init` | 打开上传会话，返回 uploadId / 分片大小 / 已收分片 |
 | `GET /api/upload/resumable/{id}` | 查会话进度（uploading / processing / completed） |
 | `PUT /api/upload/resumable/{id}/chunk/{i}` | PUT 单个 4MB 分片（幂等，可重发） |
-| `POST /api/upload/resumable/{id}/complete` | 合并分片、抽 EXIF/GPS、入库 |
+| `PUT /api/upload/resumable/{id}/derivative/{kind}` | 上传 App 本机生成的缩略图/浏览图/视频封面/720p 播放版（服务器只落盘） |
+| `POST /api/upload/resumable/{id}/complete` | 合并分片、按 App 上报的元数据与衍生文件入库（不再在服务器转码/缩放） |
 | `GET /uploads/{key}?t=<mediaToken>` | 图片/视频（必须带签名；公开分享页用 `s=<shareToken>`，仅限该分享钓点未删除素材） |
 | `POST /api/debug/logs` | 开发阶段调试日志上传（写入 `ios/debug-logs/`，正式版移除） |
 
@@ -236,6 +237,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.10.30 | 2026-12-21 | 媒体处理全部前移到 iOS 本机：导入照片在本机生成 640px 缩略图与 1920px 浏览图，视频在本机生成 720px 封面与 720p H.264/AAC MP4，并读取拍摄时间、坐标与尺寸随上传会话上报；服务端不再对 App 上传执行 Pillow 解码或 ffmpeg 转码（仅保留网页端旧上传兜底），只合并原片、落盘衍生文件、写元数据/OSS 与业务入库，避免 2C2G 轻量服务器 OOM；分享页封面与兼容素材也由 App 本机生成后直传落盘；关闭服务启动时的历史媒体批量迁移（需 `FS_RUN_MEDIA_MIGRATIONS=1` 显式开启） |
 | v1.10.29 | 2026-12-21 | ①会员中心移除「非会员也可在本机管理…」提示，权益文案「远端同步」统一改为「云端同步」；②「地图」钓点分布列表选中钓点时，按底部浮层高度偏移地图中心，钓点落在浮层上方可视区中央，不再被列表遮挡；③「相册」星标筛选无星标时显示「无星标相册」；④相册详情新增全屏媒体查看器：照片点击全屏、长按保存到系统相册、单击或下滑退出；视频右上角新增「全屏」按钮，全屏播放带进度条、左上角叉叉关闭、下滑退出；照片与视频全屏均可左右滑动切换，视频滑入即自动播放；⑤分享页补充标准 favicon 链接与 `/favicon.ico` 路由（微信卡片左下角来源小圆圈 logo 与名称需微信开放平台移动应用 + 微信 OpenSDK，网页 meta 无法设置） |
 | v1.10.28 | 2026-12-18 | 双版本本地数据隔离：启动时按构建环境（`FS_APP_VARIANT` + `FS_API_BASE`）打标，首次升级到双版本或环境切换时清空旧版本地数据（同步快照、原图/兼容缓存、上传与分享队列、本地偏好、登录态），避免旧测试环境数据串入生产版并同步到生产 |
 | v1.10.27 | 2026-12-18 | 拆分生产版与测试版两个 iOS App：生产版 `Fishspot`（小包钓点，`com.pheapp.fishspot`，连接 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`）与测试版 `FishspotTest`（小包钓点测试，`com.pheapp.fishspot.test`，连接 `https://fishspot.pheapp.com`，深链 `fishspot-test://`）；测试版 App 图标、启动图与登录 logo 叠加「测试」字样；接口地址与深链 scheme 改为从 Info.plist 读取；未签名 IPA / Ad Hoc / TestFlight 流水线均同时构建两版，Ad Hoc 安装页同时列出生产版与测试版；测试环境分享页深链改唤起测试版 App（`fishspot-test://`） |
