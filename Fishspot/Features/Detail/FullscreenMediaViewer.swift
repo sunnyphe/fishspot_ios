@@ -643,9 +643,10 @@ private struct FullscreenPhotoPage: View {
             var chosen = fallback
             switch src {
             case .localOriginal(let url), .localCompatible(let url):
-                if let full = await Task.detached(priority: .userInitiated) {
+                let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
                     Self.decode(fileURL: url, maxPixel: 4096)
-                }.value {
+                }.value
+                if let full = decoded {
                     chosen = full
                 }
             case .remoteCompatible:
@@ -678,12 +679,10 @@ private struct FullscreenPhotoEditor: View {
 
             GeometryReader { geo in
                 ZStack {
-                    if let img = preview ?? baseImage {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    }
+                    Image(uiImage: preview ?? baseImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
                     if rendering {
                         ProgressView().tint(.white)
                     }
