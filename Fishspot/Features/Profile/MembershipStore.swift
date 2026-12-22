@@ -19,6 +19,8 @@ final class MembershipStore: ObservableObject {
     @Published var message = ""
     /// 当前登录账号在服务端是否拥有会员资格（和本机 StoreKit 订阅取并集）。
     @Published private(set) var serverMember = false
+    /// 服务端会员方案：monthly / yearly（空字符串表示未指定）。
+    @Published private(set) var serverMemberPlan = ""
     /// 最终会员状态：App Store 订阅或服务端授予，任一有效即为会员。
     @Published private(set) var isMember = false
 
@@ -41,9 +43,11 @@ final class MembershipStore: ObservableObject {
         }
     }
 
-    func setServerMember(_ value: Bool) {
-        guard serverMember != value else { return }
+    func setServerMember(_ value: Bool, plan: String = "") {
+        let normalizedPlan = value ? plan.lowercased() : ""
+        guard serverMember != value || serverMemberPlan != normalizedPlan else { return }
         serverMember = value
+        serverMemberPlan = normalizedPlan
         recomputeMembership()
     }
 

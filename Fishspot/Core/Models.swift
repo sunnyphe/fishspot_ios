@@ -12,9 +12,12 @@ struct Account: Codable, Identifiable, Equatable {
     let mediaToken: String?
     /// 服务端授予的会员资格（例如运营赠送给指定账号的会员）
     let member: Bool?
+    /// 服务端会员方案：monthly / yearly，空字符串表示未指定方案
+    let memberPlan: String?
 
     var isAdmin: Bool { role == "超级管理员" || role == "运营管理员" }
     var isMemberAccount: Bool { member ?? false }
+    var serverMemberPlan: String { memberPlan ?? "" }
 }
 
 struct LoginResponse: Codable {

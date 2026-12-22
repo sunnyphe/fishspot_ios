@@ -292,7 +292,7 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me", attempts: 1, timeout: 8)
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            MembershipStore.shared.setServerMember(me.isMemberAccount)
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
             AccountMediaCache.recordAccount(me.id)
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             DebugLog.info("启动：登录态恢复成功 user=\(me.id) mustChangePwd=\(mustChangePwd)")
@@ -369,7 +369,7 @@ final class AppState: ObservableObject {
             token = saved
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            MembershipStore.shared.setServerMember(me.isMemberAccount)
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
             AccountMediaCache.recordAccount(me.id)
             Keychain.save(saved, for: "fs_token")
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
@@ -405,7 +405,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
         account = resp.account
-        MembershipStore.shared.setServerMember(resp.account.isMemberAccount)
+        MembershipStore.shared.setServerMember(resp.account.isMemberAccount, plan: resp.account.serverMemberPlan)
         AccountMediaCache.recordAccount(resp.account.id)
         Keychain.save(resp.token, for: "fs_token")
         if faceIDEnabled { Keychain.save(resp.token, for: "fs_bio_token") }
@@ -494,7 +494,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = nil
         token = nil
         account = nil
-        MembershipStore.shared.setServerMember(false)
+        MembershipStore.shared.setServerMember(false, plan: "")
         mustChangePwd = false
         spots = []
         facets = []

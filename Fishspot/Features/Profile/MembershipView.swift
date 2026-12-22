@@ -10,12 +10,23 @@ struct MembershipView: View {
     private let monthlyFallback = "¥4.99 / 月"
     private let yearlyFallback = "¥49.99 / 年"
 
+    /// 本机 StoreKit 订阅优先，其次取服务端授予的会员方案。
+    private var effectivePlanID: String? {
+        if let active = store.activeProductID { return active }
+        guard store.serverMember else { return nil }
+        switch store.serverMemberPlan {
+        case "monthly": return MembershipStore.monthlyID
+        case "yearly": return MembershipStore.yearlyID
+        default: return nil
+        }
+    }
+
     private var isMonthlyMember: Bool {
-        store.activeProductID == MembershipStore.monthlyID
+        effectivePlanID == MembershipStore.monthlyID
     }
 
     private var isYearlyMember: Bool {
-        store.activeProductID == MembershipStore.yearlyID
+        effectivePlanID == MembershipStore.yearlyID
     }
 
     var body: some View {
