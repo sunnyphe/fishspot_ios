@@ -227,26 +227,15 @@ struct ProfileTabView: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 6) {
-            Text("小包钓点 \(app.versionText)")
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.ink2.opacity(0.7))
-
-            // 协议不再占一级菜单，收在版本号下面，保持「关于」区域的常规排法
-            HStack(spacing: 6) {
-                Button("用户协议") { legalDoc = LegalDoc.load(.terms) }
-                Text("·").foregroundColor(Theme.ink2.opacity(0.35))
-                Button("隐私政策") { legalDoc = LegalDoc.load(.privacy) }
-            }
-            .font(.system(size: 11.5))
-            .foregroundColor(Theme.primaryDark)
-            .buttonStyle(.plain)
-
-            Text("一个相册即是一个钓点")
-                .font(.system(size: 11))
-                .foregroundColor(Theme.ink2.opacity(0.5))
-                .padding(.top, 2)
+        // 协议不再占一级菜单，固定在「我的」页面底部；版本号与标语不再显示
+        HStack(spacing: 6) {
+            Button("用户协议") { legalDoc = LegalDoc.load(.terms) }
+            Text("·").foregroundColor(Theme.ink2.opacity(0.35))
+            Button("隐私政策") { legalDoc = LegalDoc.load(.privacy) }
         }
+        .font(.system(size: 11.5))
+        .foregroundColor(Theme.primaryDark)
+        .buttonStyle(.plain)
         .padding(.top, 6)
     }
 }

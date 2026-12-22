@@ -106,19 +106,21 @@ struct SpotMapSurface: UIViewRepresentable {
     }
 
     /// 保持当前缩放，只平移中心，让 `target` 落在「底部浮层上方」区域的正中。
-    /// 用当前地图投影直接换算屏幕点，避免米/经纬度换算引入误差。
+    /// 直接在 `visibleMapRect`（墨卡托地图点）里做偏移换算：不依赖屏幕坐标转换，
+    /// 目标点即使当前在屏幕外也能得到准确的新中心。
     private func adjustedCenter(for target: CLLocationCoordinate2D, in mv: MKMapView,
                                 bottomInset: CGFloat) -> CLLocationCoordinate2D {
         let bounds = mv.bounds
         guard bounds.height > 0, bounds.width > 0, bottomInset > 0 else { return target }
-        let targetPoint = mv.convert(target, toPointTo: mv)
+        let rect = mv.visibleMapRect
+        guard rect.size.width > 0, rect.size.height > 0 else { return target }
+        let point = MKMapPoint(target)
         let visibleHeight = max(1, bounds.height - bottomInset)
-        let desiredY = visibleHeight / 2
-        let centerPoint = CGPoint(
-            x: bounds.midX + (targetPoint.x - bounds.midX),
-            y: bounds.midY + (targetPoint.y - desiredY)
-        )
-        return mv.convert(centerPoint, toCoordinateFrom: mv)
+        // 目标点应显示在顶部起 visibleHeight/2 处（面板上方可视区的正中）
+        let fracFromTop = (visibleHeight / 2) / bounds.height
+        // y 向下为正：中心点在目标点南侧，目标点才会出现在屏幕中线上方
+        let centerY = point.y + (0.5 - fracFromTop) * rect.size.height
+        return MKMapPoint(x: point.x, y: centerY).coordinate
     }
 
     /// 将目标坐标放到「底部浮层上方」可视区正中央
@@ -247,7 +249,7 @@ struct SpotMapSurface: UIViewRepresentable {
                   abs(inset - coordinator.activeFocusInset) > 0.5
                     || abs(mapSize.width - coordinator.activeFocusMapSize.width) > 0.5
                     || abs(mapSize.height - coordinator.activeFocusMapSize.height) > 0.5,
-                  Date().timeIntervalSince(coordinator.activeFocusAt) < 2.0 {
+                  Date().timeIntervalSince(coordinator.activeFocusAt) < 5.0 {
             // 「钓点分布」面板/选中卡片展开或收起时底部遮挡高度会变化：
             // 刚选中钓点时拿到的可能还是旧 inset/尺寸，布局稳定后按新布局再校正一次，
             // 否则钓点会落在面板或卡片下面。

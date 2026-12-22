@@ -29,12 +29,48 @@ struct SpotsMapView: View {
     /// 选中钓点后把地图中心偏移到浮层上方的可视区域，避免钓点被「钓点分布」面板遮住
     @State private var mapFrame: CGRect = .zero
     @State private var overlayTopY: CGFloat = 0
+    /// 最近一次主动居中时间：布局稳定后（遮挡高度变化）据此再校正一次
+    @State private var lastFocusAt = Date.distantPast
 
-    /// 底部浮层从屏幕底部遮住的高度（地图是全屏的，含底部安全区）
+    private static var bottomSafeAreaInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 0
+    }
+
+    /// 浮层固定高度：定位按钮 52 + 卡片 90 + 面板标题 42 +（展开时搜索 42 + 列表 260）
+    private var estimatedOcclusion: CGFloat {
+        var height: CGFloat = 52
+        if selected != nil, !listOpen { height += 90 }
+        height += 42
+        if listOpen { height += 42 + 260 }
+        return height + ClassicTabBar.contentHeight + Self.bottomSafeAreaInset
+    }
+
+    /// 浮层至少会遮住的高度：用来识别布局偏好还没跟上的旧值
+    private var minimumOcclusion: CGFloat {
+        var height: CGFloat = 52
+        if selected != nil, !listOpen { height += 90 }
+        height += 42
+        if listOpen { height += 42 + 63 }
+        return height + ClassicTabBar.contentHeight + Self.bottomSafeAreaInset
+    }
+
+    /// 底部浮层从屏幕底部遮住的高度（地图铺满到屏幕底部，含底部安全区）。
+    /// 布局测量优先；测量缺失或明显滞后时退回按面板固定高度估算，宁高勿低，
+    /// 保证选中的钓点一定落在面板上方的可视区里。
     private var focusBottomInset: CGFloat {
-        guard mapFrame.height > 0, overlayTopY > 0 else { return 0 }
-        let inset = mapFrame.maxY - overlayTopY
-        return max(0, min(inset, mapFrame.height * 0.7))
+        guard app.openedSpot == nil, adjust == nil else {
+            guard mapFrame.height > 0, overlayTopY > 0 else { return 0 }
+            return max(0, mapFrame.maxY - overlayTopY)
+        }
+        let measured: CGFloat = (mapFrame.height > 0 && overlayTopY > 0)
+            ? mapFrame.maxY - overlayTopY : 0
+        if measured > 0, measured >= minimumOcclusion - 12 {
+            return measured
+        }
+        return max(0, max(measured, estimatedOcclusion))
     }
 
     private var pinned: [Spot] {
@@ -120,8 +156,8 @@ struct SpotsMapView: View {
                                            value: geo.frame(in: .global).minY)
                 })
             }
-            // 底部悬浮胶囊标签栏高 58 + 上下留白，把地图上的卡片/面板整体抬到它上方
-            .padding(.bottom, 64)
+            // 底部标签栏内容高 49.7，面板下缘直接贴住标签栏，不留缝
+            .padding(.bottom, ClassicTabBar.contentHeight)
         }
         .alert("定位没打开", isPresented: $showLocationAlert) {
             Button("去设置") {
@@ -134,15 +170,28 @@ struct SpotsMapView: View {
             Text("小包钓点只在地图页定位到你附近。请在「设置 → 隐私与安全性 → 定位服务」里允许小包钓点使用定位。")
         }
         .onPreferenceChange(MapFrameKey.self) { frame in
-            if abs(frame.minX - mapFrame.minX) > 0.5
-                || abs(frame.minY - mapFrame.minY) > 0.5
-                || abs(frame.width - mapFrame.width) > 0.5
-                || abs(frame.height - mapFrame.height) > 0.5 {
-                mapFrame = frame
+            // 布局阶段直接改 State 可能被 SwiftUI 丢弃；挪到下一轮 runloop 再写
+            DispatchQueue.main.async {
+                if abs(frame.minX - mapFrame.minX) > 0.5
+                    || abs(frame.minY - mapFrame.minY) > 0.5
+                    || abs(frame.width - mapFrame.width) > 0.5
+                    || abs(frame.height - mapFrame.height) > 0.5 {
+                    mapFrame = frame
+                }
             }
         }
         .onPreferenceChange(OverlayTopKey.self) { top in
-            if abs(top - overlayTopY) > 0.5 { overlayTopY = top }
+            DispatchQueue.main.async {
+                if abs(top - overlayTopY) > 0.5 { overlayTopY = top }
+            }
+        }
+        .onChange(of: focusBottomInset) { _ in
+            // 刚选完钓点时，面板展开/收起会让遮挡高度晚一帧变化；
+            // 布局稳定后强制重新居中一次，否则会停在旧位置被面板挡住。
+            guard focusCoordinate != nil,
+                  Date().timeIntervalSince(lastFocusAt) < 2.5 else { return }
+            lastFocusAt = Date()
+            focusToken += 1
         }
         .onAppear { applyFocusIfNeeded() }
         .onChange(of: app.focusSpotKey) { _ in applyFocusIfNeeded() }
@@ -205,10 +254,17 @@ struct SpotsMapView: View {
             selected = nil
             listOpen = false
         }
-        focusSpan = 4000
-        focusKeepsZoom = false
         // CLLocationManager 返回的就是 WGS-84；地图层会统一转成 GCJ-02 显示
+        requestFocus(on: coordinate, keepsZoom: false, span: 4000)
+    }
+
+    /// 记录一次居中请求并更新时间戳，布局变化时据此再次校正
+    private func requestFocus(on coordinate: CLLocationCoordinate2D,
+                              keepsZoom: Bool, span: CLLocationDistance) {
+        focusKeepsZoom = keepsZoom
+        focusSpan = span
         focusCoordinate = coordinate
+        lastFocusAt = Date()
         focusToken += 1
     }
 
@@ -219,10 +275,9 @@ struct SpotsMapView: View {
         selected = spot
         if let c = spot.coordinate {
             // 有历史视野就只挪中心、完全不动缩放；从没打开过地图才给一个近景。
-            focusKeepsZoom = MapCameraStore.lastSpan != nil
-            focusSpan = MapCameraStore.focusSpan
-            focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
-            focusToken += 1
+            requestFocus(on: CLLocationCoordinate2D(latitude: c.0, longitude: c.1),
+                         keepsZoom: MapCameraStore.lastSpan != nil,
+                         span: MapCameraStore.focusSpan)
         }
         app.focusSpotKey = nil
     }
@@ -424,7 +479,6 @@ struct SpotsMapView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: Theme.ink.opacity(0.12), radius: 10, x: 0, y: -2)
         .padding(.horizontal, 10)
-        .padding(.bottom, 8)
     }
 
     /// 「钓点分布」展开后，把当前选中的相册滚到列表中间。
@@ -488,9 +542,8 @@ struct SpotsMapView: View {
             if let c = spot.coordinate {
                 // 只平移，不改缩放：setCenter 会原样保留用户当前的缩放级别。
                 // 之前固定成 12km，会把用户调好的视野又拉远。
-                focusKeepsZoom = true
-                focusCoordinate = CLLocationCoordinate2D(latitude: c.0, longitude: c.1)
-                focusToken += 1
+                requestFocus(on: CLLocationCoordinate2D(latitude: c.0, longitude: c.1),
+                             keepsZoom: true, span: focusSpan)
             }
             // 保持在「钓点分布」展开状态：连续切换钓点时卡片不能折叠
         } label: {

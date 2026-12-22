@@ -284,7 +284,6 @@ private struct FullscreenPhotoPage: View {
     let onZoomChanged: (Bool) -> Void
 
     @State private var image: UIImage?
-    @State private var orientedImage: UIImage?
     @State private var source: FullscreenMediaResolver.PhotoSource?
     @State private var errorText: String?
     @State private var attempt = 0
@@ -299,9 +298,13 @@ private struct FullscreenPhotoPage: View {
     @State private var lastOffset: CGSize = .zero
     @State private var containerSize: CGSize = .zero
 
-    private var displayImage: UIImage? { orientedImage ?? image }
-    private var orientationTag: String { "\(rotation)-\(flip)" }
+    private var displayImage: UIImage? { image }
+    private var rotationTurns: Int { MediaTransform.normalize(rotation) }
+    private var isFlipped: Bool { flip != 0 }
+    private var orientationTag: String { "\(rotationTurns)-\(isFlipped ? 1 : 0)" }
     private var isZoomed: Bool { scale > 1.01 }
+    /// 旋转 90°/270° 时显示宽高对调，用对调后的画框承载再旋转，保证缩放/适配后的画面仍完整贴合屏幕
+    private var swapsAxes: Bool { rotationTurns % 2 == 1 }
 
     var body: some View {
         GeometryReader { geo in
@@ -309,10 +312,16 @@ private struct FullscreenPhotoPage: View {
                 Color.black
 
                 if let img = displayImage {
+                    // 旋转/翻转直接用视图变换渲染：方向属性变化时画面立即跟着变，
+                    // 不再依赖状态回调里重新生成位图（之前确认后要退出重进才生效）
                     Image(uiImage: img)
                         .resizable()
+                        .interpolation(.high)
                         .scaledToFit()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                        .frame(width: swapsAxes ? geo.size.height : geo.size.width,
+                               height: swapsAxes ? geo.size.width : geo.size.height)
+                        .rotationEffect(.degrees(Double(rotationTurns) * 90))
+                        .scaleEffect(x: isFlipped ? -1 : 1, y: 1)
                         .scaleEffect(scale)
                         .offset(offset)
                         .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.9), value: scale)
@@ -382,7 +391,6 @@ private struct FullscreenPhotoPage: View {
             await load()
         }
         .onChange(of: orientationTag) { _ in
-            rebuildOrientedImage()
             resetZoom(animated: false)
         }
         .onChange(of: scale) { s in
@@ -479,7 +487,10 @@ private struct FullscreenPhotoPage: View {
     }
 
     private func clampOffset() {
-        let imgSize = displayImage?.size ?? .zero
+        let baseSize = displayImage?.size ?? .zero
+        let imgSize = swapsAxes
+            ? CGSize(width: baseSize.height, height: baseSize.width)
+            : baseSize
         guard imgSize.width > 1, imgSize.height > 1,
               containerSize.width > 1, containerSize.height > 1 else {
             offset = .zero
@@ -521,7 +532,6 @@ private struct FullscreenPhotoPage: View {
         let key = "fs-full|\(media.key)|\(src.cacheKey)"
         if let cached = ImageCache.shared.image(for: key) {
             image = cached
-            rebuildOrientedImage()
             errorText = nil
             return
         }
@@ -552,7 +562,6 @@ private struct FullscreenPhotoPage: View {
             if let loaded {
                 ImageCache.shared.store(loaded, for: key)
                 image = loaded
-                rebuildOrientedImage()
                 resetZoom(animated: false)
             } else {
                 errorText = "图片加载失败"
@@ -589,17 +598,6 @@ private struct FullscreenPhotoPage: View {
     }
 
     // MARK: 保存 / 编辑
-
-    private func rebuildOrientedImage() {
-        guard let image else { orientedImage = nil; return }
-        let r = rotation
-        let f = flip
-        if MediaTransform.isIdentity(rotation: r, flip: f) {
-            orientedImage = image
-        } else {
-            orientedImage = MediaTransform.apply(image, rotation: r, flip: f)
-        }
-    }
 
     private func savePhoto() {
         guard !saving else { return }

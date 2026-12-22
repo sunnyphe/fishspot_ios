@@ -205,6 +205,9 @@ struct MapSwitchToolbarButton: View {
 // MARK: - 方案 1「暖橙经典」底部标签栏
 
 struct ClassicTabBar: View {
+    /// 标签栏在底部安全区之上的内容高度（0.7 分隔线 + 49 按钮区）
+    static let contentHeight: CGFloat = 49.7
+
     @EnvironmentObject var app: AppState
 
     var body: some View {

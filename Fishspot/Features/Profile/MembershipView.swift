@@ -278,9 +278,6 @@ struct MembershipView: View {
                     Text("小包钓点会员")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundColor(.white)
-                    Text("云端同步已开启，感谢你的支持。")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(.white.opacity(0.92))
                 }
                 Spacer(minLength: 0)
             }
@@ -343,12 +340,6 @@ struct MembershipView: View {
                 memberBenefitRow(icon: "calendar",
                                  title: "有效期至",
                                  value: Self.dateText(expiry),
-                                 tint: Theme.ink2)
-            } else if store.serverMember && store.activeProductID == nil {
-                Divider().padding(.horizontal, 14)
-                memberBenefitRow(icon: "person.crop.circle.badge.checkmark",
-                                 title: "开通方式",
-                                 value: "小包钓点账号",
                                  tint: Theme.ink2)
             }
         }

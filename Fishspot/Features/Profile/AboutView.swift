@@ -11,16 +11,12 @@ struct AboutView: View {
         ScrollView {
             VStack(spacing: 18) {
                 VStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(LinearGradient(colors: [Theme.primary, Theme.primaryDark],
-                                                 startPoint: .topLeading,
-                                                 endPoint: .bottomTrailing))
-                        Image(systemName: "fish.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundColor(.white)
-                    }
-                    .frame(width: 74, height: 74)
+                    Image("BrandIcon")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 74, height: 74)
+                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
 
                     Text("小包钓点")
                         .font(.system(size: 20, weight: .bold))
