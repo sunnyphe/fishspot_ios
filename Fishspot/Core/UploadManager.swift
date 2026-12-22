@@ -2,6 +2,12 @@ import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(Darwin)
+import Darwin
+#endif
+#if canImport(os)
+import os
+#endif
 
 /// 上传队列的唯一持有者。
 ///
@@ -20,7 +26,8 @@ final class UploadManager: ObservableObject {
     /// 与服务端 `RESUME_CHUNK_SIZE` 对齐前的兜底值（init 会返回真实值）
     static let fallbackChunkSize = 4 * 1024 * 1024
     static let maxAttempts = 6
-    static let maxConcurrent = 3
+    /// 动态并发上限：实际并发按 CPU / 内存占用在 1…maxConcurrent 之间实时调整
+    static let maxConcurrent = 8
     static let allowedExts: Set<String> = ["jpg", "jpeg", "png", "heic", "webp", "mp4", "mov", "m4v"]
     static let videoExts: Set<String> = ["mp4", "mov", "m4v"]
 
@@ -47,6 +54,16 @@ final class UploadManager: ObservableObject {
     private var appActive = true
     private var batchOK = 0
 
+    // MARK: 资源自适应的并发控制
+    /// 当前允许的 worker 上限（随 CPU / 内存采样调整）
+    private var desiredWorkers = 1
+    private var adaptiveTarget = 3
+    private var monitorTask: Task<Void, Never>?
+    private var memLimitBytes: Double = 0
+    private var baseFootprintBytes: Double = 0
+    private var lastCPUTime: Double = 0
+    private var lastSampleDate = Date()
+
     var pending: [UploadTask] { tasks.filter { $0.isPending } }
     var pendingCount: Int { pending.count }
     var finishedCount: Int { tasks.filter { $0.isFinished }.count }
@@ -61,6 +78,9 @@ final class UploadManager: ObservableObject {
         let sum = list.reduce(0.0) { $0 + ($1.status == .queued ? 0 : max(0.02, $1.progress)) }
         return min(1, sum / Double(list.count))
     }
+
+    /// 队列是否有进行中/待处理任务（「我的」页面同步队列只显示一个小点）
+    var hasActiveTasks: Bool { hasWork() || !activeIDs.isEmpty }
 
     /// 相册顶栏的小红点：有未完成任务时显示数量
     var badgeText: String? {
@@ -140,6 +160,7 @@ final class UploadManager: ObservableObject {
         retryAfter.removeAll()
         parked.removeAll()
         running = false
+        stopResourceMonitor()
         endBackgroundAssertion()
         tasks = []
         accountId = nil
@@ -280,9 +301,21 @@ final class UploadManager: ObservableObject {
                 fileURL: exists ? file : nil,
                 posterPath: LocalPreview.existingPoster(mediaUuid: mediaUuid),
                 status: t.status,
-                progress: t.progress
+                progress: t.progress,
+                rotation: t.rotation,
+                flip: t.flip
             )
         }
+    }
+
+    /// 队列里还没上传完的素材调整显示方向：落盘后会随 complete 元数据一起上报
+    func setLocalOrientation(mediaUuid: String, rotation: Int, flip: Int) {
+        guard !mediaUuid.isEmpty, let i = tasks.firstIndex(where: { $0.mediaUuid == mediaUuid }) else { return }
+        tasks[i].rotation = MediaTransform.normalize(rotation)
+        tasks[i].flip = flip != 0 ? 1 : 0
+        tasks[i].updatedAt = Date()
+        persist()
+        notifyLocalChange()
     }
 
     /// 某条素材在队列里的原片（只在本机文件确实存在时返回）
@@ -407,19 +440,123 @@ final class UploadManager: ObservableObject {
             return
         }
         pauseRequested = false
-        running = true
-        beginBackgroundAssertion()
+        if !running {
+            running = true
+            beginBackgroundAssertion()
+            startResourceMonitor()
+        }
+        updateWorkers()
+    }
+
+    /// 按当前待传数量与资源预算创建 / 结束 worker（worker 会在当前任务完成后自行退出多余的部分）
+    private func updateWorkers() {
+        guard running, !pauseRequested, hasWork() else { return }
         let workCount = tasks.filter { $0.isPending && !parked.contains($0.id) }.count
-        let target = min(Self.maxConcurrent, max(1, workCount))
-        while workerCount < target {
+        let cap = min(Self.maxConcurrent, max(1, workCount))
+        desiredWorkers = max(1, min(cap, adaptiveTarget))
+        while workerCount < desiredWorkers {
             workerCount += 1
             let gen = workerGeneration
             let task = Task { @MainActor [weak self] in
-                await self?.workerLoop()
-                self?.workerExited(gen)
+                let retired = await self?.workerLoop() ?? false
+                self?.workerExited(gen, retiredByShrink: retired)
             }
             workers.append(task)
         }
+    }
+
+    // MARK: - 资源监控（CPU / 内存）
+
+    private func startResourceMonitor() {
+        guard monitorTask == nil else { return }
+        sampleResourceBaseline()
+        monitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.running, self.appActive, !self.pauseRequested else { continue }
+                self.sampleAndAdjustConcurrency()
+            }
+        }
+    }
+
+    private func stopResourceMonitor() {
+        monitorTask?.cancel()
+        monitorTask = nil
+    }
+
+    private func sampleResourceBaseline() {
+        let footprint = Self.processFootprintBytes()
+        let available = Double(os_proc_available_memory())
+        if available > 0 {
+            memLimitBytes = footprint + available
+        } else {
+            memLimitBytes = Double(ProcessInfo.processInfo.physicalMemory) * 0.5
+        }
+        baseFootprintBytes = footprint
+        lastCPUTime = Self.processCPUTimeSeconds()
+        lastSampleDate = Date()
+        adaptiveTarget = min(3, Self.maxConcurrent)
+    }
+
+    /// 每秒采样一次：
+    /// - 队列（整个 App 的增量占用）不超过 App 可用资源的 50%
+    /// - App 当前总占用不超过 App 可用资源的 80%
+    /// 超过就降并发，明显低于阈值就逐步升到最大并发。
+    private func sampleAndAdjustConcurrency() {
+        let now = Date()
+        let dt = now.timeIntervalSince(lastSampleDate)
+        let cpuTime = Self.processCPUTimeSeconds()
+        let footprint = Self.processFootprintBytes()
+        if memLimitBytes <= 0 || memLimitBytes < footprint {
+            let available = Double(os_proc_available_memory())
+            memLimitBytes = available > 0 ? footprint + available
+                : Double(ProcessInfo.processInfo.physicalMemory) * 0.5
+            baseFootprintBytes = min(baseFootprintBytes, footprint)
+        }
+        let cores = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
+        let cpuRatio = dt > 0 ? max(0, cpuTime - lastCPUTime) / (dt * cores) : 0
+        lastCPUTime = cpuTime
+        lastSampleDate = now
+        guard memLimitBytes > 0 else { return }
+        let totalMemRatio = footprint / memLimitBytes
+        let queueMemRatio = max(0, footprint - baseFootprintBytes) / memLimitBytes
+        // CPU 采样比较敏感，做一点平滑避免一帧抖动就缩容
+        let smoothedCPU = cpuRatio * 0.7 + lastSmoothedCPU * 0.3
+        lastSmoothedCPU = smoothedCPU
+
+        let totalOver = totalMemRatio > 0.78 || smoothedCPU > 0.78
+        let queueOver = queueMemRatio > 0.46 || smoothedCPU > 0.48
+        var next = adaptiveTarget
+        if totalOver || queueOver {
+            next = max(1, next - 1)
+        } else if totalMemRatio < 0.55 && queueMemRatio < 0.28 && smoothedCPU < 0.32 {
+            next = min(Self.maxConcurrent, next + 1)
+        }
+        if next != adaptiveTarget {
+            adaptiveTarget = next
+            DebugLog.info("上传并发调整 -> \(adaptiveTarget) cpu=\(String(format: "%.2f", smoothedCPU)) mem=\(String(format: "%.2f", totalMemRatio)) queueMem=\(String(format: "%.2f", queueMemRatio))")
+        }
+        updateWorkers()
+    }
+
+    private var lastSmoothedCPU: Double = 0
+
+    private static func processFootprintBytes() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint)
+    }
+
+    private static func processCPUTimeSeconds() -> Double {
+        var ts = timespec()
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)
+        return Double(ts.tv_sec) + Double(ts.tv_nsec) / 1_000_000_000
     }
 
     /// 是否还有值得自动跑的待传任务（未完成且未被停在「待续传」）
@@ -448,9 +585,14 @@ final class UploadManager: ObservableObject {
         return earliest
     }
 
-    /// 一个上传 worker：并发数由 start() 控制（会员最多 3 个）。
-    private func workerLoop() async {
+    /// 一个上传 worker：并发数由资源监控实时控制，多余 worker 在本次任务完成后退出。
+    /// 返回 true 表示已因缩容自行退出（workerCount 已在这里扣减）。
+    private func workerLoop() async -> Bool {
         while !pauseRequested && appActive {
+            if workerCount > desiredWorkers {
+                workerCount = max(0, workerCount - 1)
+                return true
+            }
             if let id = pickNextTask() {
                 activeIDs.insert(id)
                 retryAfter.removeValue(forKey: id)
@@ -467,11 +609,12 @@ final class UploadManager: ObservableObject {
             }
             break
         }
+        return false
     }
 
-    private func workerExited(_ gen: Int) {
+    private func workerExited(_ gen: Int, retiredByShrink: Bool) {
         guard gen == workerGeneration else { return }
-        workerCount = max(0, workerCount - 1)
+        if !retiredByShrink { workerCount = max(0, workerCount - 1) }
         if workerCount == 0 { finish() }
     }
 
@@ -479,6 +622,7 @@ final class UploadManager: ObservableObject {
         workers.removeAll()
         workerCount = 0
         running = false
+        stopResourceMonitor()
         endBackgroundAssertion()
         if batchOK > 0 {
             let n = batchOK
@@ -541,7 +685,7 @@ final class UploadManager: ObservableObject {
                 return true
             case .retryable(let m):
                 if attempt < Self.maxAttempts {
-                    let delay = min(20.0, pow(1.7, Double(attempt)))
+                    let delay = Self.retryDelay(attempt)
                     scheduleRetry(id, message: "\(m)，\(Int(delay.rounded())) 秒后重试…",
                                   attempt: attempt, delay: delay)
                 } else {
@@ -558,7 +702,7 @@ final class UploadManager: ObservableObject {
             return false
         } catch {
             if attempt < Self.maxAttempts {
-                let delay = min(20.0, pow(1.7, Double(attempt)))
+                let delay = Self.retryDelay(attempt)
                 scheduleRetry(id, message: "\(error.localizedDescription)，\(Int(delay.rounded())) 秒后重试…",
                               attempt: attempt, delay: delay)
             } else {
@@ -570,8 +714,14 @@ final class UploadManager: ObservableObject {
         }
     }
 
+    /// 退避时间加随机抖动，避免多条任务在同一时刻齐刷刷重试
+    private static func retryDelay(_ attempt: Int) -> TimeInterval {
+        let base = min(25.0, pow(1.7, Double(attempt)))
+        return base + Double.random(in: 0...min(3.0, base * 0.35))
+    }
+
     private func scheduleRetry(_ id: String, message: String, attempt: Int, delay: TimeInterval? = nil) {
-        let d = delay ?? min(20.0, pow(1.7, Double(attempt)))
+        let d = delay ?? Self.retryDelay(attempt)
         retryAfter[id] = Date().addingTimeInterval(d)
         markWaiting(id, message)
     }
@@ -797,7 +947,10 @@ final class UploadManager: ObservableObject {
         }
         persist()
         do {
-            let done = try await APIClient.shared.resumableComplete(uploadId: session, meta: prepared.meta)
+            let done = try await APIClient.shared.resumableComplete(
+                uploadId: session, meta: prepared.meta,
+                rotation: tasks.first(where: { $0.id == id })?.rotation ?? 0,
+                flip: tasks.first(where: { $0.id == id })?.flip ?? 0)
             if done.status == "completed" { return done.result }
             guard let r = try await waitProcessing(session) else {
                 throw Failure.retryable("服务器还在处理，稍后自动继续")

@@ -59,6 +59,9 @@ struct UploadTask: Identifiable, Codable, Equatable {
     var attempts: Int
     var createdAt: Date
     var updatedAt: Date
+    /// 编辑照片方向（可选保证老任务清单仍可解码）
+    var rotation: Int? = nil
+    var flip: Int? = nil
 
     var isFinished: Bool { status.isFinished }
     var isPending: Bool { !status.isFinished }
@@ -115,6 +118,8 @@ struct LocalTaskMedia {
     let posterPath: String?
     let status: UploadTask.Status
     let progress: Double
+    let rotation: Int?
+    let flip: Int?
 }
 
 /// 任务的持久化：清单用 JSON，素材原文件按 `<taskID>.<ext>` 存同一个目录。

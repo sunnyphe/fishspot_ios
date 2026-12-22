@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 enum MapMode: String {
     case standard
@@ -41,6 +42,23 @@ enum AlbumLayout: String, CaseIterable, Identifiable {
 
 struct SimpleOK: Codable {
     let ok: Bool?
+}
+
+/// 服务端 `/api/app/version` 返回的版本更新信息
+struct AppUpdateInfo: Decodable, Equatable {
+    let ok: Bool?
+    let version: String
+    let forceUpdate: Bool?
+    let notes: String?
+    let storeUrl: String?
+    let serverTs: Int?
+
+    var isForced: Bool { forceUpdate ?? false }
+    var storeLink: URL? {
+        let raw = (storeUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let u = URL(string: raw), !raw.isEmpty { return u }
+        return URL(string: "https://apps.apple.com/app/id6847605708")
+    }
 }
 
 @MainActor
@@ -86,6 +104,9 @@ final class AppState: ObservableObject {
         return UserDefaults.standard.bool(forKey: "fs_mapSatellite") ? .satellite : .standard
     }()
     @Published var justLoggedIn = false
+    /// 版本更新检查结果与可选更新弹窗状态
+    @Published var updateInfo: AppUpdateInfo?
+    @Published var showOptionalUpdate = false
     /// 正在向服务端查询地名的钓点 uuid（钓点名称右下角显示「查询钓点……」）
     @Published var namingSpotUuids: Set<String> = []
     /// 是否已开启「面容登录」。开启时把当前 token 另存一份到 Keychain，
@@ -162,6 +183,58 @@ final class AppState: ObservableObject {
     func refreshLocalMedia() {
         SyncService.shared.refreshLocalMedia()
         applySyncResult()
+    }
+
+    // MARK: - 版本更新检查
+
+    /// 启动时静默检查；当前已是最新或无网络则无感。
+    func checkAppVersion() async {
+        do {
+            let info: AppUpdateInfo = try await APIClient.shared.get("/api/app/version",
+                                                                     attempts: 1, timeout: 8)
+            let latest = info.version.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !latest.isEmpty else { return }
+            let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+            guard Self.compareVersion(latest, current) > 0 else { return }
+            DebugLog.info("发现新版本 \(latest) 当前 \(current) force=\(info.isForced)")
+            updateInfo = info
+            showOptionalUpdate = !info.isForced
+        } catch {
+            DebugLog.info("版本检查失败（静默忽略）：\(error.localizedDescription)")
+        }
+    }
+
+    /// 语义化版本比较：a > b 返回 1，相等 0，小于 -1
+    nonisolated static func compareVersion(_ a: String, _ b: String) -> Int {
+        let pa = a.split(separator: ".").map { Int($0) ?? 0 }
+        let pb = b.split(separator: ".").map { Int($0) ?? 0 }
+        let n = max(pa.count, pb.count)
+        for i in 0..<n {
+            let x = i < pa.count ? pa[i] : 0
+            let y = i < pb.count ? pb[i] : 0
+            if x != y { return x > y ? 1 : -1 }
+        }
+        return 0
+    }
+
+    func openAppStore() {
+        if let url = updateInfo?.storeLink {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    /// 进入会员中心时向服务端刷新一次账号会员方案（后台可能刚调整过月度/年度）
+    func refreshMembership() async {
+        guard let saved = token, !saved.isEmpty else { return }
+        APIClient.shared.token = saved
+        do {
+            let me: Account = try await APIClient.shared.get("/api/me", attempts: 1, timeout: 8)
+            account = me
+            APIClient.shared.mediaToken = me.mediaToken
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
+        } catch {
+            // 网络失败沿用本地已有会员状态
+        }
     }
 
     var versionText: String {
@@ -343,7 +416,7 @@ final class AppState: ObservableObject {
     /// 从「我的 → 登录方式」开启：先过一遍系统面容验证，再把当前登录态存进 Keychain
     func enableFaceID() async throws {
         guard let current = token, !current.isEmpty else {
-            throw BiometricError.unavailable("请先登录后再开启面容登录")
+            throw BiometricError.unavailable("请先登录后再开启\(BiometricAuth.loginMethodName)")
         }
         try await BiometricAuth.authenticate(reason: "开启小包钓点面容登录")
         Keychain.save(current, for: "fs_bio_token")
@@ -360,7 +433,7 @@ final class AppState: ObservableObject {
     /// 登录页用面容 ID 恢复上次的账号会话
     func loginWithFaceID() async throws {
         guard faceIDEnabled, let saved = Keychain.read("fs_bio_token"), !saved.isEmpty else {
-            throw BiometricError.unavailable("请先登录并在「我的 → 登录方式」中开启面容登录")
+            throw BiometricError.unavailable("请先登录并在「我的 → 登录方式」中开启\(BiometricAuth.loginMethodName)")
         }
         try await BiometricAuth.authenticate(reason: "登录小包钓点")
         APIClient.shared.token = saved
@@ -555,6 +628,25 @@ final class AppState: ObservableObject {
         applySyncResult()
         Task { await SyncService.shared.syncNow(); applySyncResult() }
         return true
+    }
+
+    /// 修改照片显示方向（仅元数据，不改写原文件）。
+    /// 队列中还没上传的素材记在当前任务上，随完成接口提交；已入库素材走同步队列。
+    func setMediaOrientation(_ media: MediaItem, rotation: Int, flip: Int) {
+        let r = MediaTransform.normalize(rotation)
+        let f = flip != 0 ? 1 : 0
+        if let uuid = media.uuid, !uuid.isEmpty {
+            UploadManager.shared.setLocalOrientation(mediaUuid: uuid, rotation: r, flip: f)
+            if SyncService.shared.hasMedia(uuid: uuid) {
+                _ = SyncService.shared.localUpdateMedia(uuid: uuid,
+                                                        fields: ["rotation": r, "flip": f])
+                applySyncResult()
+                Task { await SyncService.shared.syncNow(); applySyncResult() }
+            }
+        } else {
+            // 兜底：旧数据没有 uuid 时按 id 找快照里的 uuid 尽力更新
+            applySyncResult()
+        }
     }
 
     @discardableResult

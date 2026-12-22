@@ -145,7 +145,8 @@ struct AdjustPositionView: View {
                         ForEach(Array(medias.enumerated()), id: \.element.key) { i, m in
                             Button { pick(m) } label: {
                                 ZStack(alignment: .topLeading) {
-                                    RemoteImage(path: m.thumbPath, localPath: m.localPoster)
+                                    RemoteImage(path: m.thumbPath, localPath: m.localPoster,
+                                                rotation: m.rotation, flip: m.flip)
                                         .frame(width: 46, height: 46)
                                         .clipped()
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

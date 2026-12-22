@@ -33,6 +33,9 @@ struct FishspotApp: App {
                     DebugLog.shared.bootstrap()
                     await app.boot()
                 }
+                .task {
+                    await app.checkAppVersion()
+                }
         }
     }
 }
@@ -77,6 +80,19 @@ struct RootView: View {
             } else {
                 MainView()
             }
+
+            if let info = app.updateInfo, info.isForced {
+                ForceUpdateOverlay(info: info)
+                    .zIndex(100)
+            }
+        }
+        .alert("发现新版本 \(app.updateInfo?.version ?? "")", isPresented: $app.showOptionalUpdate) {
+            Button("稍后", role: .cancel) {}
+            Button("去更新") {
+                app.openAppStore()
+            }
+        } message: {
+            Text(app.updateInfo?.notes ?? "修复已知问题，优化使用体验。")
         }
         .onOpenURL { url in
             app.handleIncomingURL(url)
@@ -101,6 +117,66 @@ struct RootView: View {
             default:
                 break
             }
+        }
+    }
+}
+
+
+/// 强制更新遮罩：有新版本且服务端要求强制更新时，禁止继续使用直到跳转 App Store
+struct ForceUpdateOverlay: View {
+    let info: AppUpdateInfo
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle().fill(Theme.chipBg)
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundColor(Theme.primary)
+                }
+                .frame(width: 68, height: 68)
+
+                Text("发现新版本")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                Text("v\(info.version)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.primaryDark)
+
+                Text(info.notes ?? "修复已知问题，优化使用体验。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(Theme.ink2)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+
+                Button {
+                    app.openAppStore()
+                } label: {
+                    Text("去 App Store 更新")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(Theme.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+
+                Text("更新完成后即可继续使用")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Theme.ink2.opacity(0.75))
+            }
+            .padding(22)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: Color.black.opacity(0.22), radius: 24, y: 10)
+            .padding(.horizontal, 32)
         }
     }
 }

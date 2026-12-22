@@ -27,6 +27,8 @@ struct SpotDetailView: View {
     /// 下完再淡入原图；失败时按钮变成「重试」。
     @State private var originalState: OriginalState = .idle
     @State private var originalImage: UIImage?
+    /// 按当前素材方向元数据变换后的原图（展示用）
+    @State private var originalOrientedImage: UIImage?
     @State private var originalLocalPath: String?
     @State private var originalVideoURL: URL?
     @State private var originalTask: Task<Void, Never>?
@@ -65,7 +67,9 @@ struct SpotDetailView: View {
             ActivityShareSheet(items: payload.items)
         }
         .fullScreenCover(isPresented: $fullscreen) {
-            FullscreenMediaViewer(medias: medias, index: $index)
+            FullscreenMediaViewer(medias: medias, index: $index) { media, rotation, flip in
+                app.setMediaOrientation(media, rotation: rotation, flip: flip)
+            }
         }
         .confirmationDialog("删除后不可恢复，确定删除「\(spot.name)」整个相册？",
                             isPresented: $confirmDeleteSpot,
@@ -126,6 +130,7 @@ struct SpotDetailView: View {
             // 上传完成等同步会原地替换同一条素材（本地路径变成 nil）；
             // 此时若正靠队列里的原片预览，要换成档案里的那一份。
             refreshOriginalAfterMediaChange(m)
+            rebuildOriginalOrientedImage()
         }
         .onDisappear {
             cancelOriginalLoad()
@@ -446,14 +451,15 @@ struct SpotDetailView: View {
         // TabView 会同时建出相邻页：原图状态只属于当前这一条，
         // 不加 isCurrent 的话相邻页会错误地显示当前这张原图。
         if isCurrent, originalMediaKey == media.key, case .ready = originalState {
-            if let img = originalImage {
+            if let img = originalOrientedImage ?? originalImage {
                 Image(uiImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .transition(.opacity)
             } else if let local = originalLocalPath {
                 // 还在队列里的素材：本机那份就是原片，不走网络
-                RemoteImage(path: nil, contentMode: .fit, localPath: local, maxPixel: 2400)
+                RemoteImage(path: nil, contentMode: .fit, localPath: local, maxPixel: 2400,
+                            rotation: media.rotation, flip: media.flip)
             } else {
                 compressedPhoto(media)
             }
@@ -468,7 +474,8 @@ struct SpotDetailView: View {
             // 不要在这一页再声明 matchedGeometryEffect：相册卡片是几何动画的源，
             // 详情页这份一旦挂上，首图会被源卡片的尺寸/位置粘住（实测首图偏移、
             // 被裁掉一截），其它页都正常。整页用 transition(.opacity) 淡入即可。
-            RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster)
+            RemoteImage(path: media.viewPath, contentMode: .fit, localPath: media.localPoster,
+                        rotation: media.rotation, flip: media.flip)
         } else {
             missing
         }
@@ -488,7 +495,8 @@ struct SpotDetailView: View {
             // 原片下载期间先停在封面上，不要把压缩版视频继续播下去
             if media.thumbPath != nil || media.localPoster != nil {
                 RemoteImage(path: media.thumbPath, contentMode: .fit,
-                            localPath: media.localPoster)
+                            localPath: media.localPoster,
+                            rotation: media.rotation, flip: media.flip)
             } else {
                 Color.black
             }
@@ -615,6 +623,7 @@ struct SpotDetailView: View {
                     }
                     withAnimation(.easeOut(duration: 0.2)) {
                         originalImage = img
+                        rebuildOriginalOrientedImage()
                         originalState = img == nil ? .failed("原图解析失败") : .ready
                     }
                     TransferCenter.shared.finish(job, error: img == nil ? "原图解析失败" : nil)
@@ -675,6 +684,7 @@ struct SpotDetailView: View {
             if let img {
                 withAnimation(.easeOut(duration: 0.15)) {
                     originalImage = img
+                    rebuildOriginalOrientedImage()
                     originalState = .ready
                 }
             } else {
@@ -687,6 +697,16 @@ struct SpotDetailView: View {
 
     /// 同一条素材的内容被同步更新后，重新确认原图来源是否还在。
     /// 典型场景：上传完成时队列把原片移进档案，`localPath` 变成 nil。
+    private func rebuildOriginalOrientedImage() {
+        guard let raw = originalImage else { originalOrientedImage = nil; return }
+        guard let media = current else { originalOrientedImage = raw; return }
+        let r = media.effectiveRotation
+        let f = media.effectiveFlip ? 1 : 0
+        originalOrientedImage = MediaTransform.isIdentity(rotation: r, flip: f)
+            ? raw
+            : MediaTransform.apply(raw, rotation: r, flip: f)
+    }
+
     private func refreshOriginalAfterMediaChange(_ media: MediaItem?) {
         guard let media else { return }
         if case .loading = originalState, originalMediaKey == media.key { return }
@@ -735,6 +755,7 @@ struct SpotDetailView: View {
         }
         originalVideoURL = nil
         originalImage = nil
+        originalOrientedImage = nil
         originalLocalPath = nil
         originalState = .idle
         originalMediaKey = nil
@@ -817,7 +838,8 @@ struct SpotDetailView: View {
                         Button {
                             index = pair.offset
                         } label: {
-                            RemoteImage(path: pair.element.thumbPath, localPath: pair.element.localPoster)
+                            RemoteImage(path: pair.element.thumbPath, localPath: pair.element.localPoster,
+                                        rotation: pair.element.rotation, flip: pair.element.flip)
                                 .frame(width: 50, height: 50)
                                 .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

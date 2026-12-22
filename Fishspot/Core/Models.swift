@@ -135,8 +135,14 @@ struct MediaItem: Codable, Identifiable, Equatable {
     var localNote: String? = nil
     /// 队列进度 0–1
     var localProgress: Double? = nil
+    /// 用户在 App 内手动调整的显示方向：rotation 0–3（顺时针 90° 倍数），flip 1 = 水平翻转
+    var rotation: Int? = nil
+    var flip: Int? = nil
 
     var isVideo: Bool { kind == "video" }
+    var effectiveRotation: Int { MediaTransform.normalize(rotation) }
+    var effectiveFlip: Bool { (flip ?? 0) != 0 }
+    var hasOrientationEdit: Bool { !MediaTransform.isIdentity(rotation: rotation, flip: flip) }
     var starOn: Bool { (star ?? 0) == 1 }
 
     /// 列表标识：本地待上传素材的 id 是 0，用 id 当 key 会让多条撞在一起
@@ -442,7 +448,9 @@ extension MediaItem {
             localPath: localPath,
             localPoster: localPoster,
             localNote: localNote,
-            localProgress: localProgress
+            localProgress: localProgress,
+            rotation: rotation,
+            flip: flip
         )
     }
 }

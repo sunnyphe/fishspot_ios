@@ -27,15 +27,26 @@ struct RemoteImage: View {
     /// 解码上限（长边像素）。看「原图」时给 2400：既保留细节，也不会因为
     /// 一张 50MP 的 JPEG 直接吃掉几百 MB 内存被系统杀掉
     var maxPixel: CGFloat? = nil
+    /// 素材在 App 内手动调整的方向（先水平翻转，再顺时针旋转 90°×rotation）
+    var rotation: Int? = nil
+    var flip: Int? = nil
 
     @State private var image: UIImage?
     @State private var errorText: String?
     @State private var attempt = 0
 
+    private var orientationTag: String {
+        let r = MediaTransform.normalize(rotation)
+        let f = (flip ?? 0) != 0 ? 1 : 0
+        return "|r\(r)f\(f)"
+    }
+
     private var cacheKey: String {
         let base = path ?? localPath ?? ""
-        guard let maxPixel = maxPixel else { return base }
-        return base + "|\(Int(maxPixel))"
+        if let maxPixel = maxPixel {
+            return base + "|\(Int(maxPixel))" + orientationTag
+        }
+        return base + orientationTag
     }
 
     var body: some View {
@@ -69,7 +80,7 @@ struct RemoteImage: View {
 
     private func load() async {
         // 本机封面优先：上传完成前素材只在手机上
-        let localKey = localPath.map { "local:\($0)|\(maxPixel.map { Int($0) } ?? 0)" } ?? ""
+        let localKey = localPath.map { "local:\($0)|\(maxPixel.map { Int($0) } ?? 0)" + orientationTag } ?? ""
         if let local = localPath, !local.isEmpty,
            let cached = ImageCache.shared.image(for: localKey) {
             image = cached
@@ -77,7 +88,7 @@ struct RemoteImage: View {
             return
         }
         if let local = localPath, !local.isEmpty, FileManager.default.fileExists(atPath: local) {
-            if let img = decode(fileURL: URL(fileURLWithPath: local)) {
+            if let img = decode(fileURL: URL(fileURLWithPath: local)).map({ MediaTransform.apply($0, rotation: rotation, flip: flip) }) {
                 ImageCache.shared.store(img, for: localKey)
                 image = img
                 errorText = nil
@@ -97,7 +108,7 @@ struct RemoteImage: View {
         // 兼容预览落盘缓存：加载过一次后，重进相册/详情直接读本地，
         // 也统一计入「我的 → 本地缓存 → 兼容预览」。
         if let file = LocalPreview.existingPhotoPreview(path: path),
-           let img = decode(fileURL: file) {
+           let img = decode(fileURL: file).map({ MediaTransform.apply($0, rotation: rotation, flip: flip) }) {
             ImageCache.shared.store(img, for: cacheKey)
             image = img
             errorText = nil
@@ -107,7 +118,7 @@ struct RemoteImage: View {
         errorText = nil
         do {
             let data = try await APIClient.shared.mediaData(path: path)
-            if let img = decode(data: data) {
+            if let img = decode(data: data).map({ MediaTransform.apply($0, rotation: rotation, flip: flip) }) {
                 LocalPreview.savePhotoPreview(path: path, data: data)
                 ImageCache.shared.store(img, for: cacheKey)
                 image = img

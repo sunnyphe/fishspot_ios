@@ -233,7 +233,9 @@ struct SpotsMapView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
-                            localPath: spot.items.first?.localPoster)
+                            localPath: spot.items.first?.localPoster,
+                            rotation: spot.items.first?.rotation,
+                            flip: spot.items.first?.flip)
                     .frame(width: 62, height: 62)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -495,7 +497,9 @@ struct SpotsMapView: View {
             HStack(spacing: 10) {
                 ZStack {
                     RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
-                                localPath: spot.items.first?.localPoster)
+                                localPath: spot.items.first?.localPoster,
+                                rotation: spot.items.first?.rotation,
+                                flip: spot.items.first?.flip)
                         .frame(width: 46, height: 46)
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))

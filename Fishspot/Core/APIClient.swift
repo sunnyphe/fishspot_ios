@@ -42,6 +42,12 @@ final class APIClient {
     var token: String?
     var mediaToken: String?
 
+    /// 全局 5xx 退避闸门：服务端不可用时所有请求共享同一段冷却，
+    /// 避免队列里多条任务在 502 期间同时猛打造成重试风暴。
+    private let backoffLock = NSLock()
+    private var serverBackoffUntil = Date.distantPast
+    private var serverBackoffStep = 0
+
     private let session: URLSession
     /// 媒体（图片/视频）单独一条会话：走协议缓存，不用 no-cache，
     /// 文件名是内容哈希，可以放心长缓存。
@@ -219,6 +225,42 @@ final class APIClient {
         throw lastError
     }
 
+    // MARK: - 全局 5xx 退避
+
+    private func waitForServerGate() async {
+        while true {
+            backoffLock.lock()
+            let until = serverBackoffUntil
+            backoffLock.unlock()
+            let remain = until.timeIntervalSinceNow
+            if remain <= 0 { return }
+            let slice = min(remain, 1.0)
+            do {
+                try await Task.sleep(nanoseconds: UInt64(max(0.02, slice) * 1_000_000_000))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func noteServerFailure(_ code: Int) {
+        backoffLock.lock()
+        serverBackoffStep = min(5, serverBackoffStep + 1)
+        let base = min(30.0, 1.5 * pow(2.0, Double(serverBackoffStep - 1)))
+        let delay = base + Double.random(in: 0...1.5)
+        let until = Date().addingTimeInterval(delay)
+        if until > serverBackoffUntil { serverBackoffUntil = until }
+        backoffLock.unlock()
+        DebugLog.warn("服务端 \(code)，全局退避 \(String(format: "%.1f", delay))s")
+    }
+
+    private func noteServerSuccess() {
+        backoffLock.lock()
+        serverBackoffStep = 0
+        serverBackoffUntil = .distantPast
+        backoffLock.unlock()
+    }
+
     // MARK: - 基础请求
 
     /// - Parameter attempts: 默认只有 GET 会重试；POST/PATCH/DELETE 保持一次，
@@ -243,8 +285,10 @@ final class APIClient {
         var lastError: Error = APIError.network("网络异常，请稍后再试")
 
         for i in 0..<total {
+            await waitForServerGate()
             if i > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(600_000_000 * i))
+                let delay = min(20.0, 0.8 * pow(2.0, Double(i - 1))) + Double.random(in: 0...0.6)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             do {
                 let (data, response) = try await session.data(for: req)
@@ -254,6 +298,7 @@ final class APIClient {
                 if http.statusCode >= 500 {
                     // 5xx 归到 network：调用方按「可重试」处理；server 只留给 4xx 的确定性错误
                     lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
+                    noteServerFailure(http.statusCode)
                     if i < total - 1 { continue }
                     if logEnabled {
                         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
@@ -269,6 +314,7 @@ final class APIClient {
                     }
                     throw err
                 }
+                noteServerSuccess()
                 if logEnabled {
                     let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
                     let code = (http as? HTTPURLResponse)?.statusCode ?? 0
@@ -491,15 +537,23 @@ final class APIClient {
 
         var lastError: Error = APIError.network("上传失败，请稍后再试")
         for i in 0..<3 {
-            if i > 0 { try? await Task.sleep(nanoseconds: UInt64(700_000_000 * i)) }
+            await waitForServerGate()
+            if i > 0 {
+                let delay = min(20.0, 0.8 * pow(2.0, Double(i - 1))) + Double.random(in: 0...0.6)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
             do {
                 let (data, response) = try await session.upload(for: req, fromFile: bodyURL)
                 guard let http = response as? HTTPURLResponse else {
                     throw APIError.network("上传响应异常")
                 }
-                if http.statusCode == 200 { return data }
+                if http.statusCode == 200 {
+                    noteServerSuccess()
+                    return data
+                }
                 if http.statusCode >= 500 {
                     lastError = APIError.network("服务暂时不可用（\(http.statusCode)）")
+                    noteServerFailure(http.statusCode)
                     continue
                 }
                 let authed = true
@@ -533,6 +587,99 @@ final class APIClient {
         var req = URLRequest(url: url(path))
         req.httpMethod = "DELETE"
         return try decode(try await send(req))
+    }
+
+    // MARK: - 意见反馈
+
+    struct FeedbackFile {
+        let url: URL
+        let fileName: String
+        let mimeType: String
+    }
+
+    private struct FeedbackResponse: Decodable {
+        let ok: Bool?
+        let id: Int?
+    }
+
+    /// 提交意见反馈（multipart：content / contact / files[]）。
+    /// 最多 5 个图片或视频附件，逐个流式写入临时请求体，避免大视频整段进内存。
+    func submitFeedback(content: String, contact: String, files: [FeedbackFile]) async throws -> Int? {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw APIError.server("请填写意见内容") }
+        guard files.count <= 5 else { throw APIError.server("最多添加 5 个图片或视频") }
+        let boundary = "----FishspotBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let bodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fs-feedback-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: bodyURL.path, contents: nil)
+        guard let out = try? FileHandle(forWritingTo: bodyURL) else {
+            throw APIError.network("无法创建临时文件")
+        }
+        func field(_ name: String, _ value: String) -> String {
+            "--\(boundary)\r\n"
+                + "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n"
+                + value + "\r\n"
+        }
+        do {
+            try out.write(contentsOf: Data(field("content", trimmed).utf8))
+            try out.write(contentsOf: Data(field("contact", contact).utf8))
+            for f in files {
+                let size = (try? f.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 100 * 1024 * 1024 {
+                    throw APIError.server("单个附件不能超过 100MB")
+                }
+                let safeName = f.fileName.replacingOccurrences(of: "\"", with: "_")
+                let head = "--\(boundary)\r\n"
+                    + "Content-Disposition: form-data; name=\"files\"; filename=\"\(safeName)\"\r\n"
+                    + "Content-Type: \(f.mimeType)\r\n\r\n"
+                try out.write(contentsOf: Data(head.utf8))
+                let input = try FileHandle(forReadingFrom: f.url)
+                defer { try? input.close() }
+                while true {
+                    let chunk = try input.read(upToCount: 1024 * 1024) ?? Data()
+                    if chunk.isEmpty { break }
+                    try out.write(contentsOf: chunk)
+                }
+                try out.write(contentsOf: Data("\r\n".utf8))
+            }
+            try out.write(contentsOf: Data("--\(boundary)--\r\n".utf8))
+            try out.close()
+        } catch {
+            try? out.close()
+            try? FileManager.default.removeItem(at: bodyURL)
+            if let e = error as? APIError { throw e }
+            throw APIError.network("读取附件失败：\(error.localizedDescription)")
+        }
+        defer { try? FileManager.default.removeItem(at: bodyURL) }
+
+        await waitForServerGate()
+        var req = URLRequest(url: url("/api/feedback"))
+        req.httpMethod = "POST"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 180
+        if let t = token { req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+
+        do {
+            let (data, response) = try await session.upload(for: req, fromFile: bodyURL)
+            guard let http = response as? HTTPURLResponse else {
+                throw APIError.network("提交响应异常")
+            }
+            if http.statusCode >= 500 {
+                noteServerFailure(http.statusCode)
+                throw APIError.network("服务暂时不可用（\(http.statusCode)）")
+            }
+            if http.statusCode >= 400 {
+                throw classify(data, code: http.statusCode, authed: token != nil)
+            }
+            noteServerSuccess()
+            let resp: FeedbackResponse = try decode(data)
+            return resp.id
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw APIError.network("网络错误 \(e.code.rawValue)：\(e.localizedDescription)")
+        }
     }
 
     // MARK: - 开发调试日志（正式版移除）
@@ -733,7 +880,8 @@ final class APIClient {
     }
 
     /// 合并分片并入库：原片与衍生文件都由 App 本机处理完成，服务端只合并、落盘、入库。
-    func resumableComplete(uploadId: String, meta: MediaDerivatives.Meta? = nil) async throws -> ResumableDone {
+    func resumableComplete(uploadId: String, meta: MediaDerivatives.Meta? = nil,
+                           rotation: Int = 0, flip: Int = 0) async throws -> ResumableDone {
         var req = URLRequest(url: url("/api/upload/resumable/\(uploadId)/complete"))
         req.httpMethod = "POST"
         req.timeoutInterval = 300
@@ -744,6 +892,8 @@ final class APIClient {
                 "duration": meta.duration,
                 "pxW": meta.pxW,
                 "pxH": meta.pxH,
+                "rotation": rotation,
+                "flip": flip,
             ]
             if let lat = meta.lat, let lng = meta.lng {
                 body["lat"] = lat

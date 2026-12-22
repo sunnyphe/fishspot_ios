@@ -551,7 +551,9 @@ struct SpotCard: View {
             // 最新一条素材若还只在手机里（还没上传完），封面读本机封面图，
             // 这样「导入完立刻就能在相册里看到这张照片」
             RemoteImage(path: spot.coverUrl ?? spot.items.first?.thumbPath,
-                        localPath: spot.items.first?.localPoster)
+                        localPath: spot.items.first?.localPoster,
+                        rotation: spot.items.first?.rotation,
+                        flip: spot.items.first?.flip)
                 .matchedGeometryEffect(id: "cover-\(spot.key)", in: namespace)
 
             LinearGradient(

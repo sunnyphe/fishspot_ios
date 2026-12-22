@@ -1,26 +1,30 @@
 import SwiftUI
 
-/// 「我的 → 登录方式」：目前提供面容登录开关
+/// 「我的 → 登录方式」：按设备型号只提供对应的生物识别开关
+/// （实体 Home 键机型为指纹登录，面容机型为面容登录）
 struct LoginMethodsView: View {
     @EnvironmentObject var app: AppState
 
     @State private var busy = false
     @State private var error = ""
 
+    private var methodName: String { BiometricAuth.loginMethodName }
+    private var icon: String { BiometricAuth.loginMethodIcon }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    Image(systemName: "faceid")
+                    Image(systemName: icon)
                         .font(.system(size: 17))
                         .foregroundColor(Theme.primary)
                         .frame(width: 24)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("面容登录")
+                        Text(methodName)
                             .font(.system(size: 15, weight: .medium))
                             .foregroundColor(Theme.ink)
-                        Text("开启后，下次可使用面容 ID 快速登录当前账号")
+                        Text("开启后，下次可使用\(BiometricAuth.biometryName)快速登录当前账号")
                             .font(.system(size: 11.5))
                             .foregroundColor(Theme.ink2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -51,12 +55,6 @@ struct LoginMethodsView: View {
                         .padding(.horizontal, 4)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Text("面容信息由系统保管，小包钓点只会得到验证是否通过的结果。关闭开关后，本机保存的面容登录凭证会立即清除。")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(Theme.ink2.opacity(0.8))
-                    .lineSpacing(3)
-                    .padding(.horizontal, 4)
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
@@ -75,10 +73,10 @@ struct LoginMethodsView: View {
             defer { busy = false }
             do {
                 try await app.enableFaceID()
-                app.showToast("已开启面容登录")
+                app.showToast("已开启\(methodName)")
             } catch let e as BiometricError {
                 if case .cancelled = e {
-                    error = "已取消面容验证，未开启"
+                    error = "已取消\(BiometricAuth.biometryName)验证，未开启"
                 } else {
                     error = e.localizedDescription
                 }
@@ -87,7 +85,7 @@ struct LoginMethodsView: View {
             }
         } else {
             app.disableFaceID()
-            app.showToast("已关闭面容登录")
+            app.showToast("已关闭\(methodName)")
         }
     }
 }

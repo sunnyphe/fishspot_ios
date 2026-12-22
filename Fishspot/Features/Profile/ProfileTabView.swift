@@ -80,8 +80,7 @@ struct ProfileTabView: View {
                 MembershipView()
             } label: {
                 rowContent(icon: "crown.fill",
-                           title: membership.isMember ? "会员中心" : "成为会员",
-                           badge: membership.isMember ? "已开通" : nil)
+                           title: membership.isMember ? "会员中心" : "成为会员")
             }
             .buttonStyle(.plain)
             divider
@@ -90,7 +89,8 @@ struct ProfileTabView: View {
                 NavigationLink {
                     ImportQueueView()
                 } label: {
-                    rowContent(icon: "arrow.up.arrow.down.circle", title: "同步队列", badge: mgr.badgeText)
+                    rowContent(icon: "arrow.up.arrow.down.circle", title: "同步队列",
+                               badgeDot: mgr.hasActiveTasks)
                 }
                 .buttonStyle(.plain)
                 divider
@@ -105,7 +105,14 @@ struct ProfileTabView: View {
             NavigationLink {
                 LoginMethodsView()
             } label: {
-                rowContent(icon: "faceid", title: "登录方式")
+                rowContent(icon: BiometricAuth.loginMethodIcon, title: "登录方式")
+            }
+            .buttonStyle(.plain)
+            divider
+            NavigationLink {
+                AboutView()
+            } label: {
+                rowContent(icon: "info.circle", title: "关于小包钓点")
             }
             .buttonStyle(.plain)
             divider
@@ -183,7 +190,8 @@ struct ProfileTabView: View {
     /// 菜单行的外观。抽出来是为了让 NavigationLink 与 Button 共用同一套排版，
     /// 不然「同步队列」一行会比上下邻居高几像素。
     private func rowContent(icon: String, title: String, danger: Bool = false,
-                            badge: String? = nil, chevron: Bool = true) -> some View {
+                            badge: String? = nil, badgeDot: Bool = false,
+                            chevron: Bool = true) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 15))
@@ -193,6 +201,11 @@ struct ProfileTabView: View {
                 .font(.system(size: 14.5))
                 .foregroundColor(danger ? Theme.danger : Theme.ink)
             Spacer()
+            if badgeDot {
+                Circle()
+                    .fill(Theme.primary)
+                    .frame(width: 8, height: 8)
+            }
             if let badge {
                 Text(badge)
                     .font(.system(size: 11, weight: .semibold))

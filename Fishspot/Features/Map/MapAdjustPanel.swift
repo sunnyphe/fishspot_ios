@@ -185,7 +185,8 @@ struct MapAdjustPanel: View {
                             onPick(m)
                         } label: {
                             ZStack(alignment: .topLeading) {
-                                RemoteImage(path: m.thumbPath, localPath: m.localPoster)
+                                RemoteImage(path: m.thumbPath, localPath: m.localPoster,
+                                            rotation: m.rotation, flip: m.flip)
                                     .frame(width: 42, height: 42)
                                     .clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))

@@ -49,6 +49,9 @@ struct SyncMedia: Codable, Equatable {
     var isDeleted: Bool = false
     var updatedTs: Int = 0
     var rev: Int = 0
+    /// 手动调整的显示方向（可选保证老快照仍可解码）
+    var rotation: Int? = nil
+    var flip: Int? = nil
     /// 非会员本地素材：原片在本机 OriginalStore，不走上传、不参与云端删除
     var local: Bool? = nil
 }
@@ -119,6 +122,8 @@ private struct SyncChangeData: Codable {
     var species: [String]?
     var duration: String?
     var star: Int?
+    var rotation: Int?
+    var flip: Int?
     var status: String?
     var storageKey: String?
     var thumbKey: String?
@@ -646,6 +651,8 @@ final class SyncService: ObservableObject {
         if let v = fields["species"] as? [String] { snapshot.media[i].species = v }
         if let v = fields["lat"] as? Double { snapshot.media[i].lat = v }
         if let v = fields["lng"] as? Double { snapshot.media[i].lng = v }
+        if let v = fields["rotation"] as? Int { snapshot.media[i].rotation = MediaTransform.normalize(v) }
+        if let v = fields["flip"] as? Int { snapshot.media[i].flip = v != 0 ? 1 : 0 }
         snapshot.media[i].updatedTs = nowMs()
         let isLocalMedia = (snapshot.media[i].local ?? false) || snapshot.media[i].playStatus == "local"
         enqueue(entity: "media", op: "update", uuid: uuid, fields: fields)
@@ -872,7 +879,8 @@ final class SyncService: ObservableObject {
                 thumbKey: data.thumbKey ?? "", viewKey: data.viewKey ?? "",
                 posterKey: data.posterKey ?? "", playKey: data.playKey ?? "",
                 playStatus: data.playStatus ?? "", isDeleted: data.isDeleted ?? false,
-                updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0)
+                updatedTs: data.updatedTs ?? 0, rev: data.rev ?? 0,
+                rotation: data.rotation ?? 0, flip: data.flip ?? 0)
             if let i = snapshot.media.firstIndex(where: { $0.uuid == uuid }) {
                 snapshot.media[i] = row
             } else {
@@ -934,7 +942,8 @@ final class SyncService: ObservableObject {
                     uuid: m.uuid, updatedTs: m.updatedTs, is_deleted: 0,
                     localPath: localPath,
                     localPoster: localPoster,
-                    localNote: note?.text, localProgress: note?.progress)
+                    localNote: note?.text, localProgress: note?.progress,
+                    rotation: m.rotation ?? 0, flip: m.flip ?? 0)
                 rows.append((item, m.shotAt ?? "", m.id))
             }
 
@@ -953,7 +962,8 @@ final class SyncService: ObservableObject {
                     uuid: local.uuid, updatedTs: 0, is_deleted: 0,
                     localPath: local.fileURL?.path, localPoster: local.posterPath,
                     localNote: note?.text ?? "待上传",
-                    localProgress: note?.progress)
+                    localProgress: note?.progress,
+                    rotation: local.rotation ?? 0, flip: local.flip ?? 0)
                 // 同拍摄时间时本地这条排前面（weight 用时间戳，一定大于库里的自增 id）
                 rows.append((item, shotText, Int(local.createdAt.timeIntervalSince1970)))
             }

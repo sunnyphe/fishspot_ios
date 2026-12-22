@@ -5,6 +5,7 @@ import SwiftUI
 /// 月度会员额外给出「订阅年度会员」的入口。
 @MainActor
 struct MembershipView: View {
+    @EnvironmentObject var app: AppState
     @ObservedObject private var store = MembershipStore.shared
 
     private let monthlyFallback = "¥4.99 / 月"
@@ -71,6 +72,7 @@ struct MembershipView: View {
         .navigationTitle(store.isMember ? "会员中心" : "成为会员")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            await app.refreshMembership()
             await store.load()
             await store.refreshEntitlements()
         }

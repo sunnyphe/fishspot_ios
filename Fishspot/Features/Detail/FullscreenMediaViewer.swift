@@ -12,11 +12,15 @@ private struct PhotoEditSession: Identifiable {
     let id = UUID()
     let mediaKey: String
     let image: UIImage
+    let rotation: Int
+    let flip: Int
 }
 
 struct FullscreenMediaViewer: View {
     let medias: [MediaItem]
     @Binding var index: Int
+    /// 照片旋转/翻转确认后回调（仅修改显示方向元数据，不同步写相册）
+    let onOrientationChange: (MediaItem, Int, Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var dragOffset: CGFloat = 0
@@ -25,8 +29,8 @@ struct FullscreenMediaViewer: View {
     @State private var messageTask: Task<Void, Never>?
     /// 正在旋转编辑的照片（覆盖在整个查看器上方，隐藏关闭按钮/页码并禁止翻页）
     @State private var editingSession: PhotoEditSession?
-    /// 已确认旋转/翻转后的图片，长按保存时保存这个结果
-    @State private var editedImages: [String: UIImage] = [:]
+    /// 本次查看期间已确认的方向元数据（优先于传入的 media 快照）
+    @State private var orientationOverrides: [String: (rotation: Int, flip: Int)] = [:]
     /// 当前照片被放大时，禁掉下滑退出全屏，交给图片自己平移
     @State private var photoZoomed = false
 
@@ -47,15 +51,19 @@ struct FullscreenMediaViewer: View {
                             FullscreenVideoPage(media: pair.element,
                                                 isActive: pair.offset == index)
                         } else {
+                            let orientation = orientation(for: pair.element)
                             FullscreenPhotoPage(
                                 media: pair.element,
-                                editedImage: editedImages[pair.element.key],
+                                rotation: orientation.rotation,
+                                flip: orientation.flip,
                                 isPageActive: pair.offset == index,
                                 onSingleTap: close,
                                 onMessage: showMessage,
-                                onBeginEdit: { img in
+                                onBeginEdit: { img, r, f in
                                     editingSession = PhotoEditSession(mediaKey: pair.element.key,
-                                                                      image: img)
+                                                                      image: img,
+                                                                      rotation: r,
+                                                                      flip: f)
                                 },
                                 onZoomChanged: { z in
                                     if pair.offset == index { photoZoomed = z }
@@ -108,24 +116,17 @@ struct FullscreenMediaViewer: View {
             }
 
             if let session = editingSession {
-                FullscreenPhotoEditor(baseImage: session.image) { edited in
+                FullscreenPhotoEditor(baseImage: session.image,
+                                      initialRotation: session.rotation,
+                                      initialFlip: session.flip) { rotation, flip in
                     editingSession = nil
-                    guard let edited else { return }
-                    editedImages[session.mediaKey] = edited
-                    guard let data = edited.jpegData(compressionQuality: 0.95) else {
-                        showMessage("已应用旋转")
-                        return
-                    }
-                    Task { @MainActor in
-                        do {
-                            try await PhotoLibrarySaver.save(data: data)
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            showMessage("已保存到相册")
-                        } catch {
-                            UINotificationFeedbackGenerator().notificationOccurred(.error)
-                            showMessage("已应用旋转，保存失败：\(error.localizedDescription)")
-                        }
-                    }
+                    guard let media = medias.first(where: { $0.key == session.mediaKey }) else { return }
+                    let previous = orientation(for: media)
+                    guard rotation != previous.rotation || flip != previous.flip else { return }
+                    orientationOverrides[session.mediaKey] = (rotation: rotation, flip: flip)
+                    onOrientationChange(media, rotation, flip)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showMessage("已应用旋转")
                 }
                 .transition(.opacity)
                 .zIndex(20)
@@ -192,6 +193,11 @@ struct FullscreenMediaViewer: View {
                     }
                 }
             }
+    }
+
+    private func orientation(for media: MediaItem) -> (rotation: Int, flip: Int) {
+        if let o = orientationOverrides[media.key] { return o }
+        return (media.effectiveRotation, media.effectiveFlip ? 1 : 0)
     }
 
     private func close() {
@@ -269,14 +275,16 @@ enum FullscreenMediaResolver {
 @MainActor
 private struct FullscreenPhotoPage: View {
     let media: MediaItem
-    let editedImage: UIImage?
+    let rotation: Int
+    let flip: Int
     let isPageActive: Bool
     let onSingleTap: () -> Void
     let onMessage: (String) -> Void
-    let onBeginEdit: (UIImage) -> Void
+    let onBeginEdit: (UIImage, Int, Int) -> Void
     let onZoomChanged: (Bool) -> Void
 
     @State private var image: UIImage?
+    @State private var orientedImage: UIImage?
     @State private var source: FullscreenMediaResolver.PhotoSource?
     @State private var errorText: String?
     @State private var attempt = 0
@@ -291,7 +299,8 @@ private struct FullscreenPhotoPage: View {
     @State private var lastOffset: CGSize = .zero
     @State private var containerSize: CGSize = .zero
 
-    private var displayImage: UIImage? { editedImage ?? image }
+    private var displayImage: UIImage? { orientedImage ?? image }
+    private var orientationTag: String { "\(rotation)-\(flip)" }
     private var isZoomed: Bool { scale > 1.01 }
 
     var body: some View {
@@ -372,7 +381,8 @@ private struct FullscreenPhotoPage: View {
         .task(id: "\(media.key)|\(attempt)") {
             await load()
         }
-        .onChange(of: editedImage.map { ObjectIdentifier($0) }) { _ in
+        .onChange(of: orientationTag) { _ in
+            rebuildOrientedImage()
             resetZoom(animated: false)
         }
         .onChange(of: scale) { s in
@@ -511,6 +521,7 @@ private struct FullscreenPhotoPage: View {
         let key = "fs-full|\(media.key)|\(src.cacheKey)"
         if let cached = ImageCache.shared.image(for: key) {
             image = cached
+            rebuildOrientedImage()
             errorText = nil
             return
         }
@@ -541,6 +552,7 @@ private struct FullscreenPhotoPage: View {
             if let loaded {
                 ImageCache.shared.store(loaded, for: key)
                 image = loaded
+                rebuildOrientedImage()
                 resetZoom(animated: false)
             } else {
                 errorText = "图片加载失败"
@@ -578,22 +590,36 @@ private struct FullscreenPhotoPage: View {
 
     // MARK: 保存 / 编辑
 
+    private func rebuildOrientedImage() {
+        guard let image else { orientedImage = nil; return }
+        let r = rotation
+        let f = flip
+        if MediaTransform.isIdentity(rotation: r, flip: f) {
+            orientedImage = image
+        } else {
+            orientedImage = MediaTransform.apply(image, rotation: r, flip: f)
+        }
+    }
+
     private func savePhoto() {
         guard !saving else { return }
         saving = true
         onMessage("正在保存…")
-        let edited = editedImage
         let src = source
+        let r = rotation
+        let f = flip
         Task { @MainActor in
             do {
                 let data: Data
-                if let edited {
-                    guard let d = edited.jpegData(compressionQuality: 0.95) else {
+                if MediaTransform.isIdentity(rotation: r, flip: f) {
+                    data = try await loadSaveData(source: src)
+                } else {
+                    let base = try await loadEditableImage(source: src)
+                    let rendered = MediaTransform.apply(base, rotation: r, flip: f)
+                    guard let d = rendered.jpegData(compressionQuality: 0.95) else {
                         throw PhotoLibrarySaver.SaveError.noData
                     }
                     data = d
-                } else {
-                    data = try await loadSaveData(source: src)
                 }
                 try await PhotoLibrarySaver.save(data: data)
                 saving = false
@@ -630,15 +656,17 @@ private struct FullscreenPhotoPage: View {
 
     private func startEditing() {
         guard !preparingEdit else { return }
-        guard let fallback = editedImage ?? image else {
+        guard let fallback = image else {
             onMessage("图片还没加载完成")
             return
         }
-        guard editedImage == nil, let src = source else {
-            onBeginEdit(fallback)
+        guard let src = source else {
+            onBeginEdit(fallback, rotation, flip)
             return
         }
         preparingEdit = true
+        let r = rotation
+        let f = flip
         Task {
             var chosen = fallback
             switch src {
@@ -654,7 +682,36 @@ private struct FullscreenPhotoPage: View {
             }
             guard !Task.isCancelled else { preparingEdit = false; return }
             preparingEdit = false
-            if isPageActive { onBeginEdit(chosen) }
+            if isPageActive { onBeginEdit(chosen, r, f) }
+        }
+    }
+
+    /// 编辑/保存需要应用方向时使用的原始像素图（尽量取高质量版本）
+    private func loadEditableImage(source: FullscreenMediaResolver.PhotoSource?) async throws -> UIImage {
+        guard let src = source ?? FullscreenMediaResolver.photoSource(for: media) else {
+            throw PhotoLibrarySaver.SaveError.noData
+        }
+        switch src {
+        case .localOriginal(let url), .localCompatible(let url):
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                Self.decode(fileURL: url, maxPixel: 4096)
+            }.value
+            guard let img = decoded else { throw PhotoLibrarySaver.SaveError.noData }
+            return img
+        case .remoteCompatible(let path):
+            let data: Data
+            if let file = LocalPreview.existingPhotoPreview(path: path),
+               let saved = try? Data(contentsOf: file), !saved.isEmpty {
+                data = saved
+            } else {
+                _ = await APIClient.shared.ensureFreshMediaToken()
+                data = try await APIClient.shared.mediaData(path: path)
+            }
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                Self.decode(data: data, maxPixel: 4096)
+            }.value
+            guard let img = decoded else { throw PhotoLibrarySaver.SaveError.noData }
+            return img
         }
     }
 }
@@ -664,14 +721,25 @@ private struct FullscreenPhotoPage: View {
 @MainActor
 private struct FullscreenPhotoEditor: View {
     let baseImage: UIImage
-    /// nil 表示没有改动（直接点了 ✓），不保存
-    let onConfirm: (UIImage?) -> Void
+    let initialRotation: Int
+    let initialFlip: Int
+    let onConfirm: (Int, Int) -> Void
 
-    @State private var turns = 0
-    @State private var flipped = false
+    @State private var rotation: Int
+    @State private var flip: Int
     @State private var preview: UIImage?
     @State private var rendering = false
     @State private var token = 0
+
+    init(baseImage: UIImage, initialRotation: Int, initialFlip: Int,
+         onConfirm: @escaping (Int, Int) -> Void) {
+        self.baseImage = baseImage
+        self.initialRotation = MediaTransform.normalize(initialRotation)
+        self.initialFlip = initialFlip != 0 ? 1 : 0
+        self.onConfirm = onConfirm
+        _rotation = State(initialValue: MediaTransform.normalize(initialRotation))
+        _flip = State(initialValue: initialFlip != 0 ? 1 : 0)
+    }
 
     var body: some View {
         ZStack {
@@ -693,11 +761,15 @@ private struct FullscreenPhotoEditor: View {
             VStack {
                 HStack(spacing: 10) {
                     editorButton(title: "旋转", icon: "rotate.right") {
-                        turns = (turns + 1) % 4
+                        let next = MediaTransform.rotated(rotation: rotation, flip: flip, clockwiseTurns: 1)
+                        rotation = next.rotation
+                        flip = next.flip
                         renderPreview()
                     }
                     editorButton(title: "左右翻转", icon: "arrow.left.and.right") {
-                        flipped.toggle()
+                        let next = MediaTransform.flippedHorizontally(rotation: rotation, flip: flip)
+                        rotation = next.rotation
+                        flip = next.flip
                         renderPreview()
                     }
                     Spacer(minLength: 6)
@@ -746,9 +818,9 @@ private struct FullscreenPhotoEditor: View {
     private func renderPreview() {
         token += 1
         let current = token
-        let t = turns
-        let f = flipped
-        if t == 0 && !f {
+        let r = rotation
+        let f = flip
+        if r == 0 && f == 0 {
             preview = baseImage
             rendering = false
             return
@@ -756,10 +828,10 @@ private struct FullscreenPhotoEditor: View {
         rendering = true
         let base = baseImage
         Task.detached(priority: .userInitiated) {
-            let out = Self.rotateFlip(base, turns: t, flip: f)
+            let out = MediaTransform.apply(base, rotation: r, flip: f)
             await MainActor.run {
                 guard current == token else { return }
-                preview = out ?? base
+                preview = out
                 rendering = false
             }
         }
@@ -767,35 +839,7 @@ private struct FullscreenPhotoEditor: View {
 
     private func confirm() {
         guard !rendering else { return }
-        if turns == 0 && !flipped {
-            onConfirm(nil)
-            return
-        }
-        let img = preview ?? Self.rotateFlip(baseImage, turns: turns, flip: flipped)
-        onConfirm(img)
-    }
-
-    nonisolated private static func rotateFlip(_ image: UIImage, turns: Int, flip: Bool) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
-        let w = cg.width
-        let h = cg.height
-        guard w > 0, h > 0 else { return nil }
-        let swapped = turns % 2 == 1
-        let outW = swapped ? h : w
-        let outH = swapped ? w : h
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: format)
-        let upright = UIImage(cgImage: cg, scale: 1, orientation: .up)
-        return renderer.image { ctx in
-            let c = ctx.cgContext
-            c.translateBy(x: CGFloat(outW) / 2, y: CGFloat(outH) / 2)
-            if flip { c.scaleBy(x: -1, y: 1) }
-            c.rotate(by: CGFloat(turns) * .pi / 2)
-            upright.draw(in: CGRect(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2,
-                                    width: CGFloat(w), height: CGFloat(h)))
-        }
+        onConfirm(rotation, flip)
     }
 }
 

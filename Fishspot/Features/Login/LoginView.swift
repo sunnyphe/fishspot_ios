@@ -231,9 +231,9 @@ struct LoginView: View {
             Task { await faceIDLogin() }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "faceid")
+                Image(systemName: BiometricAuth.loginMethodIcon)
                     .font(.system(size: 15))
-                Text(bioBusy ? "验证中…" : "面容登录")
+                Text(bioBusy ? "验证中…" : BiometricAuth.loginMethodName)
                     .font(.system(size: 14.5, weight: .medium))
             }
             .frame(maxWidth: .infinity)

@@ -121,6 +121,34 @@ struct SpotMapSurface: UIViewRepresentable {
         return mv.convert(centerPoint, toCoordinateFrom: mv)
     }
 
+    /// 将目标坐标放到「底部浮层上方」可视区正中央
+    private func applyFocus(_ point: CLLocationCoordinate2D, in mv: MKMapView,
+                            keepsZoom: Bool, span: CLLocationDistance,
+                            inset: CGFloat, animated: Bool) {
+        if keepsZoom {
+            // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span。
+            // 底部分布面板展开时会遮住屏幕下半部，把目标点放到面板上方的可视区中央。
+            let center = adjustedCenter(for: point, in: mv, bottomInset: inset)
+            mv.setCenter(center, animated: animated)
+        } else {
+            let base = MKCoordinateRegion(center: point,
+                                          latitudinalMeters: span,
+                                          longitudinalMeters: span)
+            var center = point
+            if inset > 0, mv.bounds.height > 0 {
+                let frac = Double(inset / 2 / mv.bounds.height)
+                center = CLLocationCoordinate2D(
+                    latitude: point.latitude - base.span.latitudeDelta * frac,
+                    longitude: point.longitude
+                )
+            }
+            mv.setRegion(
+                MKCoordinateRegion(center: center, span: base.span),
+                animated: animated
+            )
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> MKMapView {
@@ -200,33 +228,36 @@ struct SpotMapSurface: UIViewRepresentable {
         }
 
         // 指定了居中目标就跟着它走（token 变了才执行，避免每次重绘重置视野）
+        let inset = max(0, min(focusBottomInset, mv.bounds.height * 0.7))
+        let mapSize = mv.bounds.size
         if let f = focus, coordinator.lastFocusToken != focusToken {
             coordinator.lastFocusToken = focusToken
             coordinator.didCenter = true
             let point = mapCoordinate(f)
-            let inset = max(0, min(focusBottomInset, mv.bounds.height * 0.7))
-            if focusKeepsZoom {
-                // 只挪中心：MKMapView 会保留当前（刚恢复的）region 的 span。
-                // 底部分布面板展开时会遮住屏幕下半部，把目标点放到面板上方的可视区中央。
-                let center = adjustedCenter(for: point, in: mv, bottomInset: inset)
-                mv.setCenter(center, animated: true)
-            } else {
-                let base = MKCoordinateRegion(center: point,
-                                              latitudinalMeters: focusSpan,
-                                              longitudinalMeters: focusSpan)
-                var center = point
-                if inset > 0, mv.bounds.height > 0 {
-                    let frac = Double(inset / 2 / mv.bounds.height)
-                    center = CLLocationCoordinate2D(
-                        latitude: point.latitude - base.span.latitudeDelta * frac,
-                        longitude: point.longitude
-                    )
-                }
-                mv.setRegion(
-                    MKCoordinateRegion(center: center, span: base.span),
-                    animated: true
-                )
-            }
+            coordinator.activeFocusPoint = point
+            coordinator.activeFocusKeepsZoom = focusKeepsZoom
+            coordinator.activeFocusSpan = focusSpan
+            coordinator.activeFocusInset = inset
+            coordinator.activeFocusMapSize = mapSize
+            coordinator.activeFocusAt = Date()
+            applyFocus(point, in: mv, keepsZoom: focusKeepsZoom,
+                       span: focusSpan, inset: inset, animated: true)
+        } else if let point = coordinator.activeFocusPoint,
+                  mapSize.height > 0, mapSize.width > 0,
+                  abs(inset - coordinator.activeFocusInset) > 0.5
+                    || abs(mapSize.width - coordinator.activeFocusMapSize.width) > 0.5
+                    || abs(mapSize.height - coordinator.activeFocusMapSize.height) > 0.5,
+                  Date().timeIntervalSince(coordinator.activeFocusAt) < 2.0 {
+            // 「钓点分布」面板/选中卡片展开或收起时底部遮挡高度会变化：
+            // 刚选中钓点时拿到的可能还是旧 inset/尺寸，布局稳定后按新布局再校正一次，
+            // 否则钓点会落在面板或卡片下面。
+            coordinator.activeFocusInset = inset
+            coordinator.activeFocusMapSize = mapSize
+            coordinator.activeFocusAt = Date()
+            applyFocus(point, in: mv,
+                       keepsZoom: coordinator.activeFocusKeepsZoom,
+                       span: coordinator.activeFocusSpan,
+                       inset: inset, animated: true)
         }
 
         // 调整态：在同一张地图上叠加可拖拽大头针、钓点中心与阈值圈
@@ -338,6 +369,13 @@ struct SpotMapSurface: UIViewRepresentable {
         var parent: SpotMapSurface
         var didCenter = false
         var lastFocusToken = -1
+        /// 最近一次主动居中请求（下标底图坐标）及当时的遮挡高度，用于布局变化后重新校正
+        var activeFocusPoint: CLLocationCoordinate2D?
+        var activeFocusKeepsZoom = false
+        var activeFocusSpan: CLLocationDistance = 12000
+        var activeFocusInset: CGFloat = 0
+        var activeFocusMapSize = CGSize.zero
+        var activeFocusAt = Date.distantPast
         var lastAdjustFocusToken = -1
         var adjustPinAnnotation: MapAdjustPin?
         var adjustCenterAnnotation: MapAdjustCenterPin?
