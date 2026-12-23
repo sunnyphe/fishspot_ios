@@ -23,6 +23,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select Xcode 26
+        run: |
+          if ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          else
+            echo "未找到 Xcode 26，无法编译 HXPhotoPicker 5.0.5" >&2
+            exit 1
+          fi
+          xcodebuild -version
+
       - name: Read version
         id: ver
         run: |
