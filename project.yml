@@ -7,13 +7,19 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.10.34"
-    CURRENT_PROJECT_VERSION: "109"
+    MARKETING_VERSION: "1.11.0"
+    CURRENT_PROJECT_VERSION: "110"
     SWIFT_VERSION: "5.0"
+packages:
+  HXPhotoPicker:
+    url: https://github.com/SilenceLove/HXPhotoPicker.git
+    from: 5.0.5
 targets:
   Fishspot:
     type: application
     platform: iOS
+    dependencies:
+      - package: HXPhotoPicker
     sources:
       - path: Fishspot
         excludes:
@@ -63,6 +69,8 @@ targets:
   FishspotTest:
     type: application
     platform: iOS
+    dependencies:
+      - package: HXPhotoPicker
     sources:
       - path: Fishspot
         excludes:

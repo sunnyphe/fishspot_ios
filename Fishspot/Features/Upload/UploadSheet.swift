@@ -1,21 +1,37 @@
 import Photos
 import SwiftUI
 import UIKit
+import HXPhotoPicker
 
-/// 导入页。
-///
-/// 自定义相册选择器（4 列网格、滑动多选、点开预览），App 里已有的素材按唯一编号识别后
-/// 直接显示为已勾选且不可再次导入；选完后读取坐标、归到钓点，交给 UploadManager 处理。
+/// HXPhotoPicker 的勾选闸门：App 里已经存在的系统相册资源直接在网格里置灰、
+/// 不能勾选，也不能被滑动多选带上。
+private final class ExistingAssetGate: NSObject, PhotoPickerControllerDelegate {
+    private let index: ExistingMediaIndex
+
+    init(index: ExistingMediaIndex) {
+        self.index = index
+    }
+
+    func pickerController(
+        _ pickerController: PhotoPickerController,
+        canSelectAsset photoAsset: PhotoAsset
+    ) -> Bool {
+        guard let id = photoAsset.phAsset?.localIdentifier else { return true }
+        return !index.isExisting(assetId: id)
+    }
+}
+
+/// 导入页：使用 HXPhotoPicker 的标准相册选择器（网格、滑动多选、预览、iCloud 加载与
+/// 权限引导），App 里已有的素材按唯一编号识别后置灰不可再次选中；选完后读取坐标、
+/// 归到钓点，交给 UploadManager 处理。
 @MainActor
 struct UploadSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var mgr = UploadManager.shared
 
-    @StateObject private var picker = PhotoPickerModel()
     @State private var importing = false
     @State private var showResult = false
-    @State private var previewing: PHAsset?
     /// 本次导入的清单：只反映「读坐标 → 归类到钓点」，处理完就自动消失
     @State private var rows: [ImportRow] = []
 
@@ -25,31 +41,16 @@ struct UploadSheet: View {
     @State private var pendingDuplicates = 0
     /// 非 nil 表示正在问「要不要导入无坐标素材」
     @State private var prompt: ImportPrompt?
+    @State private var gate: ExistingAssetGate?
+    @State private var didPresent = false
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                header
-                Rectangle().fill(Theme.line).frame(height: 0.7)
-                content
-            }
-            .background(Theme.bg.ignoresSafeArea())
-
+            Theme.bg.ignoresSafeArea()
             if showResult && prompt == nil {
                 resultOverlay
             }
-
-            if let asset = previewing {
-                PhotoAssetPreview(asset: asset, model: picker) {
-                    previewing = nil
-                }
-                .transition(.opacity)
-                .zIndex(5)
-            }
         }
-        .animation(.easeOut(duration: 0.16), value: previewing?.localIdentifier)
-        // 正在看素材预览时禁止下拉关闭整个导入面板，下滑只关闭预览
-        .interactiveDismissDisabled(previewing != nil)
         .overlay {
             if let prompt {
                 ImportPromptCard(
@@ -61,109 +62,84 @@ struct UploadSheet: View {
                 .zIndex(10)
             }
         }
-        .onAppear {
-            picker.refreshExisting(spots: app.spots, tasks: mgr.tasks)
-            picker.start()
-            // 还有没传完的（比如刚才在后台被系统掐断），打开页面就接着传
-            if !mgr.pending.isEmpty { mgr.retryAll() }
-        }
-        .onChange(of: mgr.tasks) { _ in
-            picker.refreshExisting(spots: app.spots, tasks: mgr.tasks)
-        }
+        .onAppear { presentPicker() }
     }
 
-    // MARK: - 顶栏
+    // MARK: - 标准相册选择器
 
-    private var header: some View {
-        ZStack {
-            Text("选择照片或视频")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(Theme.ink)
+    private func presentPicker() {
+        guard !didPresent else { return }
+        didPresent = true
+        // 还有没传完的（比如刚才在后台被系统掐断），打开页面就接着传
+        if !mgr.pending.isEmpty { mgr.retryAll() }
 
-            HStack {
-                Button("取消") {
-                    picker.clearSelection()
+        let index = ExistingMediaIndex(spots: app.spots, tasks: mgr.tasks)
+        let gate = ExistingAssetGate(index: index)
+        self.gate = gate
+
+        var config = PickerConfiguration()
+        config.languageType = .simplifiedChinese
+        config.appearanceStyle = .normal
+        config.modalPresentationStyle = .fullScreen
+        config.albumShowMode = .popup
+        config.selectMode = .multiple
+        config.maximumSelectedCount = 0
+        config.maximumSelectedPhotoCount = 0
+        config.maximumSelectedVideoCount = 0
+        config.isSelectedOriginal = true
+        config.isDisableLivePhoto = true
+        config.photoList.allowAddCamera = false
+        config.photoList.allowSwipeToSelect = true
+        config.photoList.rowNumber = 4
+        config.photoList.isShowAssetNumber = true
+        config.photoList.cell.selectBox.style = .number
+        config.photoList.cell.selectBox.size = CGSize(width: 23, height: 23)
+        config.photoList.bottomView.isHiddenOriginalButton = true
+        config.photoList.bottomView.isHiddenEditButton = true
+        config.previewView.bottomView.isHiddenOriginalButton = true
+        config.previewView.bottomView.isHiddenEditButton = true
+        config.photoList.backgroundColor = .white
+        config.themeColor = UIColor(Theme.primary)
+        config.shouldAutorotate = false
+        config.supportedInterfaceOrientations = .portrait
+
+        Photo.picker(
+            config,
+            sender: topViewController(),
+            delegate: gate,
+            finish: { result, _ in
+                handlePickerFinished(result)
+            },
+            cancel: { _ in
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
                     dismiss()
                 }
-                .font(.system(size: 15))
-                .foregroundColor(Theme.ink2)
-                .buttonStyle(.plain)
-                .disabled(importing)
-
-                Spacer()
-
-                Button {
-                    Task { await importSelectedAssets() }
-                } label: {
-                    Text(picker.selectedCount > 0 ? "完成(\(picker.selectedCount))" : "完成")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(picker.selectedCount > 0 ? Theme.primary : Theme.ink2.opacity(0.45))
-                }
-                .buttonStyle(.plain)
-                .disabled(picker.selectedCount == 0 || importing)
             }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 50)
-        .background(Color.white)
+        )
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if picker.denied {
-            deniedView
-        } else if picker.loading && picker.assets.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("正在加载相册…")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(Theme.ink2)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if picker.assets.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "photo.on.rectangle")
-                    .font(.system(size: 32))
-                    .foregroundColor(Theme.ink2.opacity(0.45))
-                Text("相册里还没有照片或视频")
-                    .font(.system(size: 14))
-                    .foregroundColor(Theme.ink2)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            PhotoPickerView(model: picker) { asset in
-                previewing = asset
-            }
+    private func handlePickerFinished(_ result: PickerResult) {
+        let assets = result.photoAssets.compactMap { $0.phAsset }
+        guard !assets.isEmpty else {
+            dismiss()
+            return
+        }
+        Task { @MainActor in
+            await importSelectedAssets(assets)
         }
     }
 
-    private var deniedView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 36))
-                .foregroundColor(Theme.ink2.opacity(0.5))
-            Text("需要访问相册才能选择素材")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(Theme.ink)
-            Text("请在系统设置里允许小包钓点访问照片")
-                .font(.system(size: 12.5))
-                .foregroundColor(Theme.ink2)
-            Button {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            } label: {
-                Text("去设置")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 22)
-                    .frame(height: 38)
-                    .background(Theme.primary)
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
+    private func topViewController() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        var vc = window?.rootViewController
+        while let presented = vc?.presentedViewController {
+            vc = presented
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return vc
     }
 
     // MARK: - 处理结果
@@ -218,13 +194,11 @@ struct UploadSheet: View {
 
     // MARK: - 读取
 
-    private func importSelectedAssets() async {
-        let assets = picker.selectedAssets()
+    private func importSelectedAssets(_ assets: [PHAsset]) async {
         guard !assets.isEmpty else { return }
 
         importing = true
         showResult = true
-        previewing = nil
         rows = assets.map { _ in ImportRow(name: "读取中…") }
 
         let existingIndex = ExistingMediaIndex(spots: app.spots, tasks: mgr.tasks)
@@ -239,7 +213,7 @@ struct UploadSheet: View {
 
         for (index, asset) in assets.enumerated() {
             let rid = rows[index].id
-            if picker.isExisting(asset) || existingIndex.isExisting(assetId: asset.localIdentifier) {
+            if existingIndex.isExisting(assetId: asset.localIdentifier) {
                 duplicates += 1
                 update(rid) { $0.name = "已有素材"; $0.stage = .failed("之前导入过，已跳过") }
                 continue
