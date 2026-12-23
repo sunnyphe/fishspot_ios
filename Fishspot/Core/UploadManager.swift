@@ -811,7 +811,7 @@ final class UploadManager: ObservableObject {
             useDirect = await APIClient.shared.directUploadEnabled()
         }
         if useDirect {
-            return try await transferDirect(id, snap: snap, fileURL: fileURL, mediaUuid: mediaUuid)
+            return try await transferDirect(id, snap: snap, fileURL: fileURL, mediaUuid: mediaUuid ?? "")
         }
 
         var uploadId = snap.uploadId
