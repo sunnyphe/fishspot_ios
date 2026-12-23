@@ -62,6 +62,10 @@ struct UploadTask: Identifiable, Codable, Equatable {
     /// 编辑照片方向（可选保证老任务清单仍可解码）
     var rotation: Int? = nil
     var flip: Int? = nil
+    /// 是否使用 OSS 直传会话（nil/false = 旧版 ECS 分片上传；可选保证老清单可解码）
+    var directUpload: Bool? = nil
+    /// 直传会话里已经上传完成的衍生文件类型（thumb/view/poster/play）
+    var uploadedDerivatives: [String]? = nil
 
     var isFinished: Bool { status.isFinished }
     var isPending: Bool { !status.isFinished }

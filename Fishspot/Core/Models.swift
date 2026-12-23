@@ -343,6 +343,45 @@ struct ResumableDone: Codable {
     let result: UploadResult?
 }
 
+// MARK: - 直传 OSS（生产环境）
+
+struct DirectDerivativeInfo: Codable {
+    let kind: String
+    let key: String?
+    let contentType: String?
+}
+
+struct DirectSession: Codable {
+    let uploadId: String
+    let chunkSize: Int
+    let totalChunks: Int
+    let received: [Int]?
+    let key: String?
+    let derivatives: [DirectDerivativeInfo]?
+}
+
+struct DirectState: Codable {
+    let uploadId: String
+    let status: String
+    let totalChunks: Int
+    let chunkSize: Int
+    let received: [Int]?
+    let derivatives: [String]?
+    let result: UploadResult?
+}
+
+struct DirectDone: Codable {
+    let status: String?
+    let result: UploadResult?
+}
+
+struct DirectPutURL: Codable {
+    let url: String
+    let contentType: String?
+    let key: String?
+    let expires: Int?
+}
+
 // MARK: - 鱼种与排序
 
 struct SpeciesItem: Codable, Identifiable, Equatable {

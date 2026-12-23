@@ -802,6 +802,18 @@ final class UploadManager: ObservableObject {
             if !synced { throw Failure.retryable("钓点信息还没同步上去，稍后自动继续") }
         }
 
+        // 生产环境启用 OSS 时：原片与衍生文件由 App 用预签名 URL 直接上传到 OSS，
+        // ECS 只负责会话签发、校验与入库；测试环境或旧会话继续走 ECS 分片上传。
+        let useDirect: Bool
+        if snap.uploadId != nil {
+            useDirect = snap.directUpload ?? false
+        } else {
+            useDirect = await APIClient.shared.directUploadEnabled()
+        }
+        if useDirect {
+            return try await transferDirect(id, snap: snap, fileURL: fileURL, mediaUuid: mediaUuid)
+        }
+
         var uploadId = snap.uploadId
         var chunkSize = snap.chunkSize > 0 ? snap.chunkSize : Self.fallbackChunkSize
         var total = snap.totalChunks
@@ -965,6 +977,239 @@ final class UploadManager: ObservableObject {
             }
             throw e
         }
+    }
+
+    // MARK: - 直传 OSS（生产环境）
+
+    /// 直传流程：状态对齐 → 分片 PUT 到 OSS → 衍生文件 PUT 到 OSS → complete 入库。
+    /// 本地任务清单记录 uploadId / received / uploadedDerivatives，杀进程后仍能只补差集。
+    private func transferDirect(_ id: String, snap: UploadTask, fileURL: URL,
+                                mediaUuid: String) async throws -> UploadResult? {
+        var uploadId = snap.uploadId
+        var chunkSize = snap.chunkSize > 0 ? snap.chunkSize : Self.fallbackChunkSize
+        var total = snap.totalChunks
+        var received = Set(snap.received)
+        var uploadedDerivatives = Set(snap.uploadedDerivatives ?? [])
+
+        // 1) 已有会话先问服务端进度
+        if let exist = uploadId {
+            do {
+                var st = try await APIClient.shared.directStatus(uploadId: exist)
+                if st.status == "completed" { return st.result }
+                if st.status == "processing" {
+                    if let r = try await waitDirectProcessing(exist) { return r }
+                    st = try await APIClient.shared.directStatus(uploadId: exist)
+                    if st.status == "completed" { return st.result }
+                }
+                chunkSize = st.chunkSize
+                total = st.totalChunks
+                received = Set(st.received ?? [])
+                uploadedDerivatives = Set(st.derivatives ?? [])
+                mutate(id) { t in
+                    t.directUpload = true
+                    t.chunkSize = chunkSize
+                    t.totalChunks = total
+                    t.received = received.sorted()
+                    t.uploadedDerivatives = uploadedDerivatives.sorted()
+                }
+                persist()
+            } catch let e as APIError {
+                if case .notFound = e {
+                    uploadId = nil
+                    received = []
+                    uploadedDerivatives = []
+                    mutate(id) { t in
+                        t.uploadId = nil
+                        t.received = []
+                        t.uploadedDerivatives = []
+                    }
+                    persist()
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        // 2) 没有会话就开一个（服务端生成 OSS key + multipart uploadId）
+        if uploadId == nil {
+            do {
+                let s = try await APIClient.shared.directInit(
+                    filename: snap.name, size: snap.size, species: snap.species, note: snap.note,
+                    spotUuid: snap.spotUuid ?? "", mediaUuid: mediaUuid,
+                    displayName: snap.displayName, allowNoGps: snap.allowNoGps ?? false)
+                uploadId = s.uploadId
+                chunkSize = s.chunkSize
+                total = s.totalChunks
+                received = []
+                uploadedDerivatives = []
+                mutate(id) { t in
+                    t.directUpload = true
+                    t.uploadId = s.uploadId
+                    t.chunkSize = s.chunkSize
+                    t.totalChunks = s.totalChunks
+                    t.received = []
+                    t.uploadedDerivatives = []
+                    t.progress = max(t.progress, 0.01)
+                    t.message = ""
+                }
+                persist()
+            } catch let e as APIError {
+                if case .notFound = e {
+                    // 服务端清理了旧会话或未部署直传接口：清空旧 uploadId，重新开局
+                    mutate(id) { t in
+                        t.uploadId = nil
+                        t.directUpload = nil
+                        t.received = []
+                        t.uploadedDerivatives = []
+                    }
+                    persist()
+                }
+                throw e
+            }
+        }
+
+        guard let session = uploadId, total > 0, chunkSize > 0 else {
+            throw Failure.fatal("服务端返回的上传会话异常")
+        }
+
+        // 3) 只补没传的分片，每一片直接 PUT 到 OSS 预签名地址
+        for index in 0..<total {
+            if received.contains(index) { continue }
+            if !tasks.contains(where: { $0.id == id }) { return nil }
+            if pauseRequested { throw Failure.inactive }
+            let start = index * chunkSize
+            let end = min(snap.size, start + chunkSize)
+            let data = try readChunk(fileURL, offset: start, length: end - start)
+            do {
+                try await APIClient.shared.directUploadPart(uploadId: session, index: index, data: data)
+            } catch let e as APIError {
+                if case .conflict = e {
+                    // 原片已合并完成或服务端状态变化：对齐后继续（衍生文件/完成阶段）
+                    let st = try await APIClient.shared.directStatus(uploadId: session)
+                    if st.status == "completed" { return st.result }
+                    if st.status == "processing" {
+                        if let r = try await waitDirectProcessing(session) { return r }
+                    }
+                    received = Set(st.received ?? [])
+                    uploadedDerivatives = Set(st.derivatives ?? [])
+                    mutate(id) { t in
+                        t.received = received.sorted()
+                        t.uploadedDerivatives = uploadedDerivatives.sorted()
+                    }
+                    persist()
+                    if received.contains(index) { continue }
+                    throw Failure.retryable("分片状态同步中，马上继续")
+                }
+                throw e
+            }
+            received.insert(index)
+            mutate(id) { t in
+                t.directUpload = true
+                t.received = received.sorted()
+                t.totalChunks = total
+                t.chunkSize = chunkSize
+                t.progress = min(0.97, Double(received.count) / Double(total) * 0.97)
+                t.message = ""
+            }
+            persist()
+        }
+
+        // 4) 上传本机生成好的衍生文件（缩略图/浏览图/视频封面/720p 播放版）
+        if !tasks.contains(where: { $0.id == id }) { return nil }
+        let cur = tasks.first(where: { $0.id == id }) ?? snap
+        let prepared = try await MediaDerivatives.prepare(
+            taskID: id, isVideo: snap.isVideo, sourceURL: fileURL,
+            lat: cur.lat, lng: cur.lng, shotAt: cur.shotAt)
+        let partsToSend = prepared.files.filter { !uploadedDerivatives.contains($0.kind) }
+        for (partIndex, part) in partsToSend.enumerated() {
+            if !tasks.contains(where: { $0.id == id }) { return nil }
+            if pauseRequested { throw Failure.inactive }
+            mutate(id) { t in
+                t.status = .uploading
+                t.progress = max(t.progress, 0.97 + Double(partIndex) / Double(max(1, partsToSend.count)) * 0.008)
+                t.message = "正在上传处理结果（\(partIndex + 1)/\(partsToSend.count)）…"
+            }
+            persist()
+            do {
+                try await APIClient.shared.directUploadDerivative(
+                    uploadId: session, kind: part.kind, fileURL: part.url, mimeType: part.mime)
+            } catch let e as APIError {
+                if case .conflict = e {
+                    let st = try await APIClient.shared.directStatus(uploadId: session)
+                    if st.status == "completed" { return st.result }
+                    if st.status == "processing" {
+                        if let r = try await waitDirectProcessing(session) { return r }
+                    }
+                    uploadedDerivatives = Set(st.derivatives ?? [])
+                    mutate(id) { t in
+                        t.uploadedDerivatives = uploadedDerivatives.sorted()
+                    }
+                    persist()
+                    if uploadedDerivatives.contains(part.kind) { continue }
+                    throw Failure.retryable("上传状态同步中，马上继续")
+                }
+                throw e
+            }
+            uploadedDerivatives.insert(part.kind)
+            mutate(id) { t in
+                t.uploadedDerivatives = uploadedDerivatives.sorted()
+                t.progress = max(t.progress, 0.97 + Double(partIndex + 1) / Double(max(1, partsToSend.count)) * 0.008)
+                t.message = ""
+            }
+            persist()
+        }
+
+        // 5) 通知服务端合并 OSS 分片、校验文件并入库
+        if !tasks.contains(where: { $0.id == id }) { return nil }
+        mutate(id) { t in
+            t.status = .processing
+            t.progress = 0.98
+            t.message = "正在完成入库…"
+        }
+        persist()
+        let cur2 = tasks.first(where: { $0.id == id }) ?? snap
+        do {
+            let done = try await APIClient.shared.directComplete(
+                uploadId: session, meta: prepared.meta,
+                rotation: cur2.rotation ?? 0, flip: cur2.flip ?? 0)
+            if done.status == "completed" { return done.result }
+            guard let r = try await waitDirectProcessing(session) else {
+                throw Failure.retryable("服务器还在处理，稍后自动继续")
+            }
+            return r
+        } catch let e as APIError {
+            if case .conflict(let m) = e {
+                let st = try await APIClient.shared.directStatus(uploadId: session)
+                if st.status == "completed" { return st.result }
+                if st.status == "processing" {
+                    if let r = try await waitDirectProcessing(session) { return r }
+                }
+                // 服务端校验失败会回落到 uploading：同步已有进度，下一次只补缺的文件
+                mutate(id) { t in
+                    t.status = .uploading
+                    t.received = st.received ?? []
+                    t.uploadedDerivatives = st.derivatives ?? []
+                }
+                persist()
+                throw Failure.retryable(m.isEmpty ? "还有文件没传齐，正在补传" : m)
+            }
+            throw e
+        }
+    }
+
+    private func waitDirectProcessing(_ uploadId: String) async throws -> UploadResult? {
+        for _ in 0..<90 {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if pauseRequested { throw Failure.inactive }
+            let st = try await APIClient.shared.directStatus(uploadId: uploadId)
+            if st.status == "completed" { return st.result }
+            if st.status != "processing" { return nil }
+            mutate(uploadId: uploadId) { t in
+                t.progress = min(0.99, max(t.progress, 0.98))
+                t.message = "正在完成入库…"
+            }
+        }
+        return nil
     }
 
     /// 服务端合并大文件时，状态会停在 processing；轮询到 completed 或回落成 uploading

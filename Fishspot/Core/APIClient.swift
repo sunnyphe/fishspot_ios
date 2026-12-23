@@ -52,6 +52,8 @@ final class APIClient {
     /// 媒体（图片/视频）单独一条会话：走协议缓存，不用 no-cache，
     /// 文件名是内容哈希，可以放心长缓存。
     private let mediaSession: URLSession
+    /// 直传 OSS 的 PUT 会话：大文件上传超时放宽；地址是预签名 URL，不带登录头
+    private let uploadSession: URLSession
 
     private init() {
         let cfg = URLSessionConfiguration.default
@@ -74,6 +76,13 @@ final class APIClient {
                                  diskCapacity: 256 * 1024 * 1024,
                                  directory: nil)
         mediaSession = URLSession(configuration: mcfg)
+
+        let ucfg = URLSessionConfiguration.default
+        ucfg.waitsForConnectivity = false
+        ucfg.timeoutIntervalForRequest = 300
+        ucfg.timeoutIntervalForResource = 900
+        ucfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        uploadSession = URLSession(configuration: ucfg)
     }
 
     func url(_ path: String) -> URL {
@@ -902,7 +911,163 @@ final class APIClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
+
+    // MARK: - 直传 OSS（生产环境）
+
+    private var directUploadCache: Bool?
+
+    /// 当前服务端是否启用 OSS 直传（/api/config）。只在成功时缓存，失败下次再试。
+    func directUploadEnabled() async -> Bool {
+        if let cached = directUploadCache { return cached }
+        struct Config: Decodable { let directUpload: Bool? }
+        do {
+            let cfg: Config = try await get("/api/config", attempts: 1, timeout: 8)
+            let on = cfg.directUpload ?? false
+            if cfg.directUpload != nil { directUploadCache = on }
+            return on
+        } catch {
+            return false
+        }
+    }
+
+    /// 打开 OSS 直传会话（服务端生成对象 key 与 OSS multipart uploadId）
+    func directInit(filename: String, size: Int, species: String, note: String,
+                    spotUuid: String = "", mediaUuid: String = "",
+                    displayName: String = "", allowNoGps: Bool = false) async throws -> DirectSession {
+        var req = URLRequest(url: url("/api/upload/direct/init"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "filename": filename, "size": size, "species": species, "note": note,
+            "spotUuid": spotUuid, "mediaUuid": mediaUuid,
+            "displayName": displayName, "allowNoGps": allowNoGps ? 1 : 0,
+        ])
+        return try decode(try await send(req, attempts: 1))
+    }
+
+    /// 查直传会话状态：已完成的分片序号（0 起始）、已上传的衍生文件类型
+    func directStatus(uploadId: String) async throws -> DirectState {
+        var req = URLRequest(url: url("/api/upload/direct/\(uploadId)"))
+        req.httpMethod = "GET"
+        return try decode(try await send(req, attempts: 3))
+    }
+
+    func directPartURL(uploadId: String, index: Int) async throws -> DirectPutURL {
+        var req = URLRequest(url: url("/api/upload/direct/\(uploadId)/part/\(index)"))
+        req.httpMethod = "GET"
         return try decode(try await send(req, attempts: 2))
+    }
+
+    func directDerivativeURL(uploadId: String, kind: String) async throws -> DirectPutURL {
+        var req = URLRequest(url: url("/api/upload/direct/\(uploadId)/derivative/\(kind)"))
+        req.httpMethod = "GET"
+        return try decode(try await send(req, attempts: 2))
+    }
+
+    /// 把字节直接 PUT 到 OSS 预签名地址。Content-Type 参与衍生文件的签名，必须一致。
+    private func putDirect(urlString: String, data: Data?, fileURL: URL?,
+                           contentType: String?) async throws {
+        guard let u = URL(string: urlString) else { throw APIError.network("直传地址无效") }
+        var req = URLRequest(url: u)
+        req.httpMethod = "PUT"
+        req.timeoutInterval = 300
+        // 分片直传不带 Content-Type（签名未包含该头，随便加会导致 SignatureDoesNotMatch）；
+        // 衍生文件的 Content-Type 参与签名，必须用服务端返回的值。
+        if let contentType {
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        let respData: Data
+        let response: URLResponse
+        do {
+            if let fileURL {
+                let (d, r) = try await uploadSession.upload(for: req, fromFile: fileURL)
+                respData = d
+                response = r
+            } else {
+                req.httpBody = data ?? Data()
+                let (d, r) = try await uploadSession.data(for: req)
+                respData = d
+                response = r
+            }
+        } catch let e as URLError {
+            if e.code == .cancelled { throw CancellationError() }
+            throw APIError.network("直传失败：\(e.localizedDescription)")
+        } catch is CancellationError {
+            throw CancellationError()
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.network("存储服务无响应")
+        }
+        if (200..<300).contains(http.statusCode) { return }
+        let body = String(data: respData.prefix(200), encoding: .utf8) ?? ""
+        DebugLog.warn("OSS PUT 失败 status=\(http.statusCode) body=\(body)")
+        throw APIError.network("直传失败（\(http.statusCode)）")
+    }
+
+    /// 上传一个原片分片到 OSS：每次尝试都取新的预签名地址（过期/断网自动续签重试）
+    func directUploadPart(uploadId: String, index: Int, data: Data) async throws {
+        var last: APIError = APIError.network("直传失败")
+        for attempt in 0..<3 {
+            if Task.isCancelled { throw CancellationError() }
+            let info = try await directPartURL(uploadId: uploadId, index: index)
+            do {
+                try await putDirect(urlString: info.url, data: data, fileURL: nil, contentType: nil)
+                return
+            } catch let e as APIError {
+                last = e
+            }
+            if attempt < 2 {
+                try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
+            }
+        }
+        throw last
+    }
+
+    /// 上传本机生成的衍生文件到 OSS（单 PUT，从文件流式发送避免整段进内存）
+    func directUploadDerivative(uploadId: String, kind: String, fileURL: URL,
+                                mimeType: String) async throws {
+        var last: APIError = APIError.network("直传失败")
+        for attempt in 0..<3 {
+            if Task.isCancelled { throw CancellationError() }
+            let info = try await directDerivativeURL(uploadId: uploadId, kind: kind)
+            do {
+                try await putDirect(urlString: info.url, data: nil, fileURL: fileURL,
+                                    contentType: info.contentType ?? mimeType)
+                return
+            } catch let e as APIError {
+                last = e
+            }
+            if attempt < 2 {
+                try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
+            }
+        }
+        throw last
+    }
+
+    /// 通知服务端合并 OSS 分片、校验衍生文件并入库（元数据与断点续传一致）
+    func directComplete(uploadId: String, meta: MediaDerivatives.Meta? = nil,
+                        rotation: Int = 0, flip: Int = 0) async throws -> DirectDone {
+        var req = URLRequest(url: url("/api/upload/direct/\(uploadId)/complete"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 300
+        if let meta {
+            var body: [String: Any] = [
+                "clientProcessed": true,
+                "shotAt": meta.shotAt,
+                "duration": meta.duration,
+                "pxW": meta.pxW,
+                "pxH": meta.pxH,
+                "rotation": rotation,
+                "flip": flip,
+            ]
+            if let lat = meta.lat, let lng = meta.lng {
+                body["lat"] = lat
+                body["lng"] = lng
+            }
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return try decode(try await send(req, attempts: 1))
     }
 }
 
