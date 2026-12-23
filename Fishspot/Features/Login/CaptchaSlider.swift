@@ -15,6 +15,8 @@ struct CaptchaSlider: View {
 
     /// 父级换一张（例如验证码发出后票据作废、登录失败）时把它 +1
     var reloadToken: Int = 0
+    /// 验证通过后通知父页面（用于刷新本机是否已受信任）
+    var onPass: (() -> Void)? = nil
 
     private enum Phase: Equatable { case loading, ready, failed }
 
@@ -215,6 +217,8 @@ struct CaptchaSlider: View {
             if r.ok, let p = r.pass {
                 passed = true
                 pass = p
+                if let dt = r.deviceToken, !dt.isEmpty { DeviceTrust.save(dt) }
+                onPass?()
                 tip = "验证通过"
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } else {

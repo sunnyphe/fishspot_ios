@@ -478,6 +478,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
         account = resp.account
+        if let dt = resp.deviceToken, !dt.isEmpty { DeviceTrust.save(dt) }
         MembershipStore.shared.setServerMember(resp.account.isMemberAccount, plan: resp.account.serverMemberPlan)
         AccountMediaCache.recordAccount(resp.account.id)
         Keychain.save(resp.token, for: "fs_token")
@@ -497,12 +498,15 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func login(phone: String, password: String, captchaPass: String?) async throws -> LoginResponse {
-        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/login", json: [
+    func login(phone: String, password: String, captchaPass: String?,
+               deviceToken: String? = nil) async throws -> LoginResponse {
+        var body: [String: Any] = [
             "phone": phone,
             "password": password,
             "captchaPass": captchaPass ?? "",
-        ])
+        ]
+        if let deviceToken, !deviceToken.isEmpty { body["deviceToken"] = deviceToken }
+        let resp: LoginResponse = try await APIClient.shared.post("/api/auth/login", json: body)
         await applyAuth(resp)
         return resp
     }

@@ -27,6 +27,10 @@ struct LoginView: View {
     @State private var legalDoc: LegalDoc?
     @State private var bioBusy = false
     @State private var bioAutoDone = false
+    /// 本机是否已有服务端签发的免滑块信任凭证
+    @State private var hasTrustedDevice = DeviceTrust.hasToken
+    /// 当前页面是否展示滑块（信任凭证失效时重新展示）
+    @State private var showCaptcha = !DeviceTrust.hasToken
 
     private let lead = "导入照片、视频，小包钓点将自动读取照片或视频定位信息，形成你的专属钓点集。一个相册即是一个钓点。"
 
@@ -68,7 +72,7 @@ struct LoginView: View {
                     field("手机号") {
                         TextField("11 位手机号", text: $phone)
                             .keyboardType(.numberPad)
-                            .textContentType(.telephoneNumber)
+                            .textContentType(.username)
                             .fsField()
                             .onChange(of: phone) { v in
                                 let normalized = normalizePhone(v)
@@ -84,7 +88,12 @@ struct LoginView: View {
                         }
                     }
 
-                    CaptchaSlider(passed: $captchaOK, pass: $captchaPass, reloadToken: reloadToken)
+                    if showCaptcha {
+                        CaptchaSlider(passed: $captchaOK, pass: $captchaPass,
+                                      reloadToken: reloadToken) {
+                            hasTrustedDevice = DeviceTrust.hasToken
+                        }
+                    }
 
                     if mode != .pwd {
                         field("短信验证码") { codeRow }
@@ -331,7 +340,7 @@ struct LoginView: View {
         guard phone.count == 11 else { return false }
         switch mode {
         case .pwd:
-            return !password.isEmpty && captchaOK
+            return !password.isEmpty && (hasTrustedDevice || captchaOK)
         case .sms:
             return code.count == 6
         case .register, .reset:
@@ -363,13 +372,29 @@ struct LoginView: View {
         password2 = ""
         cd = 0
         cdTask?.cancel()
-        resetCaptcha()
+        if hasTrustedDevice {
+            captchaOK = false
+            captchaPass = nil
+            showCaptcha = false
+        } else {
+            showCaptcha = true
+            resetCaptcha()
+        }
     }
 
     private func resetCaptcha() {
         captchaOK = false
         captchaPass = nil
         reloadToken += 1
+    }
+
+    /// 服务端拒绝本机信任凭证（过期/签名不符）时，退回滑块验证
+    private func handleCaptchaRejection(_ error: Error) {
+        guard error.localizedDescription.contains("滑块") else { return }
+        DeviceTrust.clear()
+        hasTrustedDevice = false
+        showCaptcha = true
+        resetCaptcha()
     }
 
     private func startCountdown(_ seconds: Int) {
@@ -409,24 +434,38 @@ struct LoginView: View {
             error = "请输入正确的 11 位手机号"
             return
         }
-        guard captchaOK, let p = captchaPass else {
-            error = "请先拖动滑块完成验证"
-            return
+        if !hasTrustedDevice {
+            guard captchaOK, captchaPass != nil else {
+                error = "请先拖动滑块完成验证"
+                return
+            }
         }
         guard !sending, cd == 0 else { return }
 
         sending = true
         defer { sending = false }
         do {
-            let r = try await APIClient.shared.sendSMS(phone: phone, scene: scene, captchaPass: p)
+            let r = try await APIClient.shared.sendSMS(
+                phone: phone,
+                scene: scene,
+                captchaPass: hasTrustedDevice ? nil : captchaPass,
+                deviceToken: hasTrustedDevice ? DeviceTrust.token : nil
+            )
             startCountdown(r.cooldown ?? 60)
             notice = "验证码已发送，5 分钟内有效"
             if let d = r.debugCode, !d.isEmpty { code = d }
         } catch {
             self.error = error.localizedDescription
+            handleCaptchaRejection(error)
         }
-        // 滑块凭证是一次性的，发一次码就作废，必须换一张新的
-        resetCaptcha()
+        // 旧服务端没有设备信任凭证时，滑块凭证一次性的，发一次码就换一张
+        if !hasTrustedDevice {
+            resetCaptcha()
+        } else {
+            captchaOK = false
+            captchaPass = nil
+            showCaptcha = false
+        }
     }
 
     private func passwordProblem() -> String? {
@@ -456,7 +495,7 @@ struct LoginView: View {
                 error = "请输入密码"
                 return
             }
-            if !captchaOK || captchaPass == nil {
+            if !hasTrustedDevice && (!captchaOK || captchaPass == nil) {
                 error = "请先拖动滑块完成验证"
                 return
             }
@@ -482,7 +521,12 @@ struct LoginView: View {
         do {
             switch mode {
             case .pwd:
-                try await app.login(phone: phone, password: password, captchaPass: captchaPass)
+                try await app.login(
+                    phone: phone,
+                    password: password,
+                    captchaPass: hasTrustedDevice ? nil : captchaPass,
+                    deviceToken: hasTrustedDevice ? DeviceTrust.token : nil
+                )
             case .sms:
                 try await app.loginSMS(phone: phone, code: code)
             case .register:
@@ -493,12 +537,13 @@ struct LoginView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             self.error = error.localizedDescription
+            handleCaptchaRejection(error)
             switch mode {
             case .pwd:
-                resetCaptcha()
+                if !hasTrustedDevice { resetCaptcha() }
             case .register, .reset:
                 code = ""
-                resetCaptcha()
+                if !hasTrustedDevice { resetCaptcha() }
             case .sms:
                 code = ""
             }

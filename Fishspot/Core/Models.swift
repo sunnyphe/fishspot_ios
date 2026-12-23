@@ -24,6 +24,8 @@ struct LoginResponse: Codable {
     let token: String
     let account: Account
     let autoName: Bool?
+    /// 30 天内免滑块的本机信任凭证（服务端签发，可选兼容旧服务端）
+    let deviceToken: String?
 }
 
 /// 公开分享链接：24 小时内有效，服务端生成 /s/{token} 分享页。
@@ -287,6 +289,7 @@ struct CaptchaResult: Codable {
     let ok: Bool
     let pass: String?
     let expired: Bool?
+    let deviceToken: String?
 }
 
 struct UploadResult: Codable {

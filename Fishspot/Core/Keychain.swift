@@ -43,3 +43,25 @@ enum Keychain {
         SecItemDelete(query as CFDictionary)
     }
 }
+
+/// 本机信任凭证：滑块通过或登录成功后由服务端签发，存 Keychain。
+/// 30 天内同一台设备免滑块，凭证失效/被服务端拒绝时自动退回滑块验证。
+enum DeviceTrust {
+    private static let key = "fs_device_token"
+
+    static var token: String? {
+        guard let t = Keychain.read(key), !t.isEmpty else { return nil }
+        return t
+    }
+
+    static var hasToken: Bool { token != nil }
+
+    static func save(_ token: String) {
+        guard !token.isEmpty else { return }
+        Keychain.save(token, for: key)
+    }
+
+    static func clear() {
+        Keychain.delete(key)
+    }
+}

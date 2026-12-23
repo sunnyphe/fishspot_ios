@@ -728,16 +728,19 @@ final class APIClient {
 
     // MARK: - 短信
 
-    /// 下发短信验证码：服务端要求先过滑块（captchaPass 一次性），防止被当短信网关刷。
-    func sendSMS(phone: String, scene: String, captchaPass: String?) async throws -> SmsSendResponse {
+    /// 下发短信验证码：新设备需滑块（captchaPass 一次性），已信任设备用 deviceToken 免滑块。
+    func sendSMS(phone: String, scene: String, captchaPass: String?,
+                 deviceToken: String? = nil) async throws -> SmsSendResponse {
         var req = URLRequest(url: url("/api/auth/sms/send"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        var body: [String: Any] = [
             "phone": phone,
             "scene": scene,
             "captchaPass": captchaPass ?? "",
-        ])
+        ]
+        if let deviceToken, !deviceToken.isEmpty { body["deviceToken"] = deviceToken }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
         return try decode(try await send(req))
     }
 
@@ -911,6 +914,8 @@ final class APIClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
+        return try decode(try await send(req, attempts: 2))
+    }
 
     // MARK: - 直传 OSS（生产环境）
 
