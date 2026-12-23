@@ -279,10 +279,10 @@ final class APIClient {
         var req = request
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let authed = req.value(forHTTPHeaderField: "Authorization") != nil
         if let t = token {
             req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         }
+        let authed = req.value(forHTTPHeaderField: "Authorization") != nil
 
         let method = req.httpMethod ?? "GET"
         let logPath = req.url?.path ?? ""
