@@ -15,7 +15,7 @@ concurrency:
 jobs:
   adhoc:
     name: Archive & export Ad Hoc
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       XCODEGEN_VERSION: 2.43.0
       # 已登记 UDID 的设备列表，多个用逗号或空格分隔；设备由 workflow 内的脚本通过
