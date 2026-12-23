@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     name: xcodebuild (unsigned)
-    runs-on: macos-26
+    runs-on: macos-15-intel
     env:
       XCODEGEN_VERSION: 2.43.0
     steps:
