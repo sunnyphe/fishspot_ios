@@ -2,7 +2,7 @@
 
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.10.34**（`MARKETING_VERSION = 1.10.34`）
+- 版本：**v1.11.0**（`MARKETING_VERSION = 1.11.0`）
 - 双版本（v1.10.27 起）：
   - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
     接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
@@ -14,23 +14,23 @@
   - 首次从旧版（仅测试环境）升级到双版本时，生产版会清空旧版本地数据，避免测试素材串入生产；
     之后仅在同一构建环境内保留本地数据
 - 最低系统：iOS 16.0
-- 依赖：无第三方库（纯 SwiftUI + MapKit + AVKit）
-- 构建方式：GitHub Actions 在 macOS 运行器上 `xcodebuild`，**显式关闭签名**
-  （`CODE_SIGNING_ALLOWED=NO`），产出未签名 IPA
+- 依赖：HXPhotoPicker 5.0.5（Swift Package Manager，选图/拍摄标准组件）；其余为系统框架（SwiftUI + MapKit + AVKit）
+- 构建方式：GitHub Actions 在 macOS 运行器上选用 **Xcode 26**（HXPhotoPicker 5.0.5 需要 iOS 26 SDK 才能编译），
+  `xcodebuild` 显式关闭签名（`CODE_SIGNING_ALLOWED=NO`），产出未签名 IPA
 
 ## 目录
 
 ```
 Fishspot/
 ├─ App/            入口与根视图
-├─ Core/           主题 token、模型、网络、登录态、图片缓存、地名、本机压缩版缓存、定位、上传队列（分片 + 断点续传）
+├─ Core/           主题 token、模型、网络、登录态与设备信任、图片缓存、地名、本机压缩版缓存、定位、上传队列（OSS 直传 / ECS 断点续传）
 ├─ Features/
-│  ├─ Login/       登录页 + 滑块人机验证
+│  ├─ Login/       登录页 + 滑块人机验证（可信设备 30 天免滑块）
 │  ├─ Album/       顶栏、相册（网格/列表、搜索、筛选）
 │  ├─ Detail/      相册详情（大图/视频、星标、改名、删除）
 │  ├─ Map/         地图全览（MapKit）
-│  ├─ Upload/      导入素材选择器（滑动多选/已导入去重）、逐条处理清单、断点续传队列
-│  ├─ Camera/      极简拍照/摄像与「拍照添加」钓点页
+│  ├─ Upload/      HXPhotoPicker 选图/滑动多选/拍摄 + 导入去重、逐条处理清单、直传队列
+│  ├─ Camera/      HXPhotoPicker 拍摄回调与「拍照添加」钓点页
 │  └─ Profile/     账号、会员、同步队列、本地缓存、调试日志
 ├─ Resources/      生产版 AppIcon、品牌图、协议 HTML
 └─ FishspotTest/Resources/  测试版资源（带「测试」字样的 AppIcon、BrandIcon、BrandLogo、BrandMark）
@@ -46,11 +46,11 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两
 2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.10.34-unsigned.ipa`，
-   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.10.34-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.11.0-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.11.0-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
-本地构建（需要 macOS + Xcode 15 以上）：
+本地构建（需要 macOS + Xcode 26）：
 
 ```bash
 brew install xcodegen
@@ -103,8 +103,8 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 模块 | 网页（手机版） | iOS |
 | --- | --- | --- |
-| 登录 | 手机号 + 密码 + 滑块 | 一致（滑块容差由服务端下发） |
-| 短信登录 / 注册 / 找回密码 | 支持 | 一致（60 秒倒计时、发码即作废滑块票据、首次登录强制改密） |
+| 登录 | 手机号 + 密码 + 滑块 | 一致；本机滑块通过/登录成功后签发 30 天设备信任凭证，同一设备免滑块；支持系统密码自动填充 |
+| 短信登录 / 注册 / 找回密码 | 支持 | 一致（60 秒倒计时、新设备需滑块、首次登录强制改密） |
 | 相册 | 网格/列表、搜索、鱼种筛选、星标、三档排序 | 一致 |
 | 相册卡片「地图」按钮 | 手机端已移除，桌面端保留 | 不显示（与手机端一致） |
 | 详情 | 封面展开/收起动画、左右切换、索引、缩略图条 | 一致 |
@@ -113,7 +113,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | 微调坐标 | 拖大头针改素材坐标，超阈值拆新钓点 | 一致（MKMapView 拖拽 + 实时距离 + 拆分提示） |
 | 地图 | 天地图底图、侧栏钓点列表、搜索、只看星标 | MapKit（标准/卫星）、右上角「地图切换」、底部钓点列表、搜索、只看星标、标注显示条数 |
 | 建钓点 | 上传时服务端读 EXIF，按 500 米归并或新建 | App 导入素材时就按**同一套规则**在本地建点/归并，立刻可见，之后上传只是往上挂素材 |
-| 上传 | 分片上传、断点续传、多并发、查重 | 一致：4MB 分片 + 断点续传（退出 App 也不丢任务）+ 查重与失败原因；串行不并发 |
+| 上传 | 分片上传、断点续传、多并发、查重 | 生产环境：App 用服务端签发的预签名 URL 把 4MB 原片分片与本机生成的衍生文件**直传 OSS**，ECS 只做会话签发/校验/入库；测试环境自动回落到 ECS 分片上传。均支持断点续传、查重与失败原因 |
 | 同步 | 保存即写服务器变更日志；定时拉取变更刷新 | 本地优先 + 增量双向同步（UUID 主键、软删除、outbox 上行、游标下行） |
 | 修改密码 | 支持（需验旧密码） | 一致 |
 | 后台管理 | 完整（7 个 tab） | 未实现（管理操作请在网页端） |
@@ -217,7 +217,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 | `GET /api/spots`、`GET /api/spots/{id}` | 相册与详情 |
 | `PATCH /api/spots/{id}`、`DELETE /api/spots/{id}` | 星标、改名、鱼种、备注、删除相册 |
 | `POST /api/spots/{id}/share` | 生成 24 小时有效的公开分享链接（`/s/{token}`） |
-| `GET /s/{token}`（含 HEAD） | 公开分享页：微信链接卡片 meta、素材滑动/播放、地图应用选择定位/导航、微信内打开引导 |
+| `GET /s/{token}`（含 HEAD） | 公开分享页：微信链接卡片 meta、Swiper 素材滑动/播放、地图应用选择定位/导航、微信内打开引导 |
 | `PATCH /api/media/{id}`、`DELETE /api/media/{id}` | 素材改名、星标、鱼种、备注、微调坐标、删除 |
 | `GET /api/geo/reverse` | 逆地理 → 钓点地名（区+街道）与完整地址 |
 | `GET /api/sync/rules` | 建点规则（归并半径、兜底名模板、名称长度） |
@@ -239,6 +239,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.11.0 | 2026-12-23 | 五模块成熟方案改造（第一批）：①选图/拍摄替换为 HXPhotoPicker 5.0.5（系统相册选图、连续滑动多选、预览、已有素材去重、相机拍摄），CI 升级选用 Xcode 26；②生产环境同步上传改为 App 预签名直传 OSS：原片 4MB 分片与 App 本机生成的衍生文件直接 PUT 到 OSS，ECS 只负责会话签发、校验与元数据入库，保留断点续传与幂等重试，测试环境自动回落原有 ECS 分片上传；③分享页主图切换改用 Swiper 11（本地 vendor 资源），保留 24 小时有效期、微信卡片样式、视频控件与原有分享流程；④登录新增本机设备信任凭证：滑块通过或登录后 30 天内同一设备免滑块，凭证失效自动退回滑块，手机号字段支持系统密码自动填充；⑤后端新增 `/api/health` 健康检查、固定依赖 `requirements.txt` 与备份脚本纳管，后台代码建立本地 git 版本管理 |
 | v1.10.34 | 2026-12-22 | ①修复地图「钓点分布」选择钓点后仍被面板遮挡：遮挡高度测量改为异步回传并在布局变化后自动重新居中，偏移换算改用 visibleMapRect 地图点，测量缺失时按面板固定高度兜底；②「钓点分布」面板下移贴住底部标签栏，去掉之间缝隙；③「关于小包钓点」logo 改用橙色小包钓点品牌图标；④「我的」底部去掉版本号与「一个相册即是一个钓点」文案；⑤会员中心去掉「云端同步已开启，感谢你的支持。」与「开通方式 / 小包钓点账号」；⑥全屏照片旋转/翻转改为视图变换实时渲染，确认后当前全览立即生效无需退出重进 |
 | v1.10.33 | 2026-12-22 | ①全屏照片「旋转 / 左右翻转」改为仅调整 App 内显示方向元数据（不改写原文件、不直接存相册），长按「保存」才按当前方向导出保存；会员方向随云端同步；②「登录方式」按机型自动识别面容登录 / 指纹登录并去掉说明文字；③「我的」同步队列进行中只显示橙色小点、会员栏去掉「已开通」、新增「关于小包钓点」（官网、备案号、意见反馈：文字 + 联系方式 + 最多 5 个图片/视频附件，后台入库并短信提醒）；④启动静默检查版本更新：可选更新可稍后、强制更新显示遮罩需跳转 App Store；⑤同步队列按 CPU / 内存占用动态调整并发（上限 8），全局 5xx 退避与抖动重试；⑥修复地图「钓点分布」选中钓点后布局变化仍可能被卡片遮挡；⑦会员中心进入时刷新服务端月度 / 年度方案 |
 | v1.10.32 | 2026-12-22 | 后台会员新增月度/年度方案（`member_plan`），账号接口返回 `memberPlan`，新增管理员设置会员接口；App 会员中心支持展示服务端授予的月度/年度会员，服务端月度会员显示「订阅年度会员」入口 |
