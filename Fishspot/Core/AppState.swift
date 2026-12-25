@@ -383,57 +383,7 @@ final class AppState: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// App Store 截屏入口：优先读环境变量 FS_SHOT，其次读启动参数 -FS_SHOT <name>（UserDefaults 参数域）。
-    /// Release 构建恒为 nil。
-    static var storeShot: String? {
-        #if DEBUG
-        let v = ProcessInfo.processInfo.environment["FS_SHOT"]
-            ?? UserDefaults.standard.string(forKey: "FS_SHOT")
-        guard let v, !v.isEmpty else { return nil }
-        return v
-        #else
-        return nil
-        #endif
-    }
-
-    #if DEBUG
-    private func bootForStoreShot(_ shot: String) async {
-        token = "store-shot"
-        // App Store 截图：按生产账号 13819689763（id=5）的真实数据，手机号脱敏展示
-        let acc = Account(id: 5, name: "钓友2684", phone: "188****0000", role: "普通用户",
-                          mustChangePwd: 0, mediaToken: nil, member: false, memberPlan: "",
-                          memberExpired: false, memberExpiresAt: 0)
-        account = acc
-        SyncService.shared.setMembership(active: false, expired: false)
-        await SyncService.shared.activate(accountId: 5)
-        spots = SyncService.shared.spots
-        rebuildFacets()
-        switch shot {
-        case "detail":
-            openedSpot = spots.first(where: { $0.uuid == "52e4e6d9f30c40eb9e4342159fec86e5" }) ?? spots.first
-        case "map":
-            tab = .map
-        case "mine":
-            tab = .mine
-        case "membership":
-            tab = .mine
-            showMembership = true
-        default:
-            tab = .album
-        }
-        isBooting = false
-    }
-    #endif
-
     func boot() async {
-        #if DEBUG
-        // App Store 截屏专用（仅模拟器 Debug 构建，FS_SHOT 环境变量/启动参数）：
-        // 不联网、不读 Keychain，直接用注入沙箱的本地快照渲染真实界面。
-        if let shot = AppState.storeShot {
-            await bootForStoreShot(shot)
-            return
-        }
-        #endif
         defer { isBooting = false }
         guard let saved = Keychain.read("fs_token") else {
             DebugLog.info("启动：未登录")

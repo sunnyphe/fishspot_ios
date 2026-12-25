@@ -195,11 +195,6 @@ struct SpotsMapView: View {
         }
         .onAppear {
             applyFocusIfNeeded()
-            #if DEBUG
-            if AppState.storeShot == "map", selected == nil {
-                selected = pinned.first
-            }
-            #endif
         }
         .onChange(of: app.focusSpotKey) { _ in applyFocusIfNeeded() }
         .onChange(of: locator.fixToken) { _ in

@@ -34,9 +34,7 @@ struct FishspotApp: App {
                     await app.boot()
                 }
                 .task {
-                    if AppState.storeShot == nil {
-                        await app.checkAppVersion()
-                    }
+                    await app.checkAppVersion()
                 }
         }
     }
