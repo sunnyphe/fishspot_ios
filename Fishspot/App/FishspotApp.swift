@@ -34,7 +34,9 @@ struct FishspotApp: App {
                     await app.boot()
                 }
                 .task {
-                    await app.checkAppVersion()
+                    if ProcessInfo.processInfo.environment["FS_SHOT"] == nil {
+                        await app.checkAppVersion()
+                    }
                 }
         }
     }

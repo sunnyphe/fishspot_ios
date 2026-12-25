@@ -9,8 +9,8 @@ struct MembershipView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject private var store = MembershipStore.shared
 
-    private let monthlyFallback = "¥5.00 / 月"
-    private let yearlyFallback = "¥50.00 / 年"
+    private let monthlyFallback = "¥4.99 / 月"
+    private let yearlyFallback = "¥49.99 / 年"
 
     /// 本机 StoreKit 订阅优先，其次取服务端授予的会员方案。
     private var effectivePlanID: String? {

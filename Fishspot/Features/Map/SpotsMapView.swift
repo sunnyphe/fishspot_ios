@@ -193,7 +193,14 @@ struct SpotsMapView: View {
             lastFocusAt = Date()
             focusToken += 1
         }
-        .onAppear { applyFocusIfNeeded() }
+        .onAppear {
+            applyFocusIfNeeded()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["FS_SHOT"] == "map", selected == nil {
+                selected = pinned.first
+            }
+            #endif
+        }
         .onChange(of: app.focusSpotKey) { _ in applyFocusIfNeeded() }
         .onChange(of: locator.fixToken) { _ in
             if let c = locator.coordinate { center(on: c) }

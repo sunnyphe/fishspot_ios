@@ -77,8 +77,11 @@ final class AppState: ObservableObject {
     }()
     /// 排序：与网页 `?sort=` 三档一致，本地生效（列表已全量加载，切排序不必再打接口）
     @Published var sort: SpotSort = SpotSort(rawValue: UserDefaults.standard.string(forKey: "fs_sort") ?? "") ?? .latest
-    /// 鱼种候选（接口按「最近使用」+「常见鱼种」给，不本地过滤）
+    /// 鱼种候选：服务端历史 + 本机添加记录合并排序后的「常见鱼种」。
+    /// 用户添加过的鱼种（含手动输入的自定义鱼种）排前面，次数越多越靠前。
     @Published var speciesCandidates: [SpeciesItem] = []
+    /// 服务端返回的原始候选（本机新增/排序时作为基线，避免每次都要重新请求）
+    private var serverSpeciesCandidates: [SpeciesItem] = []
     /// 刚导入新建的钓点（Spot.key）：临时置顶并打「新建」角标，5 分钟后自动失效
     @Published var freshSpotKeys: [String] = []
     /// 刚导入「追加了素材」的已有相册：只临时置顶，不打「新建」角标（它不是新建的）
@@ -380,7 +383,44 @@ final class AppState: ObservableObject {
 
     // MARK: - 生命周期
 
+    #if DEBUG
+    private func bootForStoreShot(_ shot: String) async {
+        token = "store-shot"
+        // App Store 截图：按生产账号 13819689763（id=5）的真实数据，手机号脱敏展示
+        let acc = Account(id: 5, name: "钓友2684", phone: "188****0000", role: "普通用户",
+                          mustChangePwd: 0, mediaToken: nil, member: false, memberPlan: "",
+                          memberExpired: false, memberExpiresAt: 0)
+        account = acc
+        SyncService.shared.setMembership(active: false, expired: false)
+        await SyncService.shared.activate(accountId: 5)
+        spots = SyncService.shared.spots
+        rebuildFacets()
+        switch shot {
+        case "detail":
+            openedSpot = spots.first(where: { $0.uuid == "52e4e6d9f30c40eb9e4342159fec86e5" }) ?? spots.first
+        case "map":
+            tab = .map
+        case "mine":
+            tab = .mine
+        case "membership":
+            tab = .mine
+            showMembership = true
+        default:
+            tab = .album
+        }
+        isBooting = false
+    }
+    #endif
+
     func boot() async {
+        #if DEBUG
+        // App Store 截屏专用（仅模拟器 Debug 构建，环境变量 FS_SHOT）：
+        // 不联网、不读 Keychain，直接用注入沙箱的本地快照渲染真实界面。
+        if let shot = ProcessInfo.processInfo.environment["FS_SHOT"], !shot.isEmpty {
+            await bootForStoreShot(shot)
+            return
+        }
+        #endif
         defer { isBooting = false }
         guard let saved = Keychain.read("fs_token") else {
             DebugLog.info("启动：未登录")
@@ -473,6 +513,7 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me")
             token = saved
             account = me
+            resetSpeciesCandidates()
             APIClient.shared.mediaToken = me.mediaToken
             MembershipStore.shared.accountId = me.id
             MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan,
@@ -514,6 +555,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = resp.account.mediaToken
         token = resp.token
         account = resp.account
+        resetSpeciesCandidates()
         if let dt = resp.deviceToken, !dt.isEmpty { DeviceTrust.save(dt) }
         MembershipStore.shared.accountId = resp.account.id
         MembershipStore.shared.setServerMember(resp.account.isMemberAccount, plan: resp.account.serverMemberPlan,
@@ -613,6 +655,7 @@ final class AppState: ObservableObject {
         account = nil
         MembershipStore.shared.resetForLogout()
         mustChangePwd = false
+        resetSpeciesCandidates()
         spots = []
         facets = []
         openedSpot = nil
@@ -790,17 +833,87 @@ final class AppState: ObservableObject {
         guard speciesCandidates.isEmpty else { return }
         do {
             let r: SpeciesSuggestions = try await APIClient.shared.get("/api/species/suggestions")
-            speciesCandidates = r.items
+            serverSpeciesCandidates = r.items
+            speciesCandidates = mergeSpeciesCandidates(r.items)
         } catch {
-            // 候选拉不到不阻塞：用户可以手动输入
+            // 候选拉不到不阻塞：本机添加过的鱼种仍然可用，也可以继续手动输入
+            speciesCandidates = mergeSpeciesCandidates([])
         }
+    }
+
+    /// 本机按账号保存鱼种添加次数：非会员不同步云端，也能记住手动输入过的鱼种。
+    private var speciesUsageKey: String {
+        "fs_species_usage_\(account?.id ?? 0)"
+    }
+
+    private func localSpeciesUsage() -> [String: Int] {
+        let raw = UserDefaults.standard.dictionary(forKey: speciesUsageKey) as? [String: Int] ?? [:]
+        var out: [String: Int] = [:]
+        for (name, count) in raw {
+            let clean = SpeciesRules.clean(name)
+            guard !clean.isEmpty, count > 0 else { continue }
+            out[clean, default: 0] += count
+        }
+        return out
+    }
+
+    /// 用户每添加一次鱼种，本机次数 +1；下一次打开候选即排到前面。
+    private func recordLocalSpeciesUse(_ names: [String]) {
+        let clean = SpeciesRules.normalize(names)
+        guard !clean.isEmpty else { return }
+        var usage = localSpeciesUsage()
+        for name in clean { usage[name, default: 0] += 1 }
+        UserDefaults.standard.set(usage, forKey: speciesUsageKey)
+        speciesCandidates = mergeSpeciesCandidates(serverSpeciesCandidates)
+    }
+
+    /// 合并服务端候选与本机添加记录：
+    /// 用过的（服务端用过或本机加过）排在前面，按次数从多到少；未用过的内置库保持原顺序。
+    private func mergeSpeciesCandidates(_ server: [SpeciesItem]) -> [SpeciesItem] {
+        let usage = localSpeciesUsage()
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        var used: [String: Bool] = [:]
+
+        for item in server {
+            let name = SpeciesRules.clean(item.name)
+            guard !name.isEmpty, counts[name] == nil else { continue }
+            order.append(name)
+            counts[name] = max(item.count ?? 0, usage[name] ?? 0)
+            used[name] = item.isUsed || (usage[name] ?? 0) > 0
+        }
+        // 本机手动输入过的自定义鱼种（服务端库里没有的）也加入常见鱼种
+        for name in usage.keys.sorted() where counts[name] == nil {
+            order.append(name)
+            counts[name] = usage[name] ?? 0
+            used[name] = true
+        }
+
+        let indexed = order.enumerated().map { (idx: $0.offset, name: $0.element) }
+        let usedItems = indexed.filter { used[$0.name] ?? false }.sorted { a, b in
+            let ac = counts[a.name] ?? 0, bc = counts[b.name] ?? 0
+            if ac != bc { return ac > bc }
+            return a.idx < b.idx
+        }
+        let allItems = indexed.filter { !(used[$0.name] ?? false) }
+        return (usedItems + allItems).map { entry in
+            SpeciesItem(name: entry.name, count: counts[entry.name] ?? 0, used: used[entry.name] ?? false)
+        }
+    }
+
+    private func resetSpeciesCandidates() {
+        speciesCandidates = []
+        serverSpeciesCandidates = []
     }
 
     func setSpotSpecies(_ spot: Spot, species: [String]) async {
         // 输入里可能夹着「鲫鱼、鲤鱼」这种一串：先拆成一个个干净的名字再上报
         let list = SpeciesRules.normalize(species)
+        let old = SpeciesRules.normalize(spot.speciesList)
+        let added = list.filter { !old.contains($0) }
         let text = SpeciesRules.line(list)
         if pushLocal(spot: spot, fields: ["species": list]) {
+            recordLocalSpeciesUse(added)
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
         }
     }
@@ -829,8 +942,11 @@ final class AppState: ObservableObject {
 
     func setMediaSpecies(_ media: MediaItem, in spot: Spot, species: [String]) async {
         let list = SpeciesRules.normalize(species)
+        let old = SpeciesRules.split(media.species)
+        let added = list.filter { !old.contains($0) }
         let text = SpeciesRules.line(list)
         if pushLocal(media: media, fields: ["species": list]) {
+            recordLocalSpeciesUse(added)
             showToast(text.isEmpty ? "已清空鱼种" : "鱼种已设置为 \(text)")
         }
     }

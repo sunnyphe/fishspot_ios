@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 鱼种多选：候选来自接口（最近使用 + 常见鱼种），库里没有的直接输入添加。
+/// 鱼种多选：候选来自接口 + 本机添加记录（用过/手动输入过的排在「常见鱼种」前面）。
 /// 交互对齐网页 `.sp-card`：点候选选中/取消，已选条可点 × 移除。
 struct SpeciesPicker: View {
     let title: String
@@ -33,9 +33,8 @@ struct SpeciesPicker: View {
                             .font(.system(size: 12))
                             .foregroundColor(Theme.ink2)
                     } else {
-                        if !recent.isEmpty { group("最近使用", recent) }
-                        if !library.isEmpty { group("常见鱼种", library) }
-                        if recent.isEmpty && library.isEmpty { addCustom }
+                        if !filtered.isEmpty { group("常见鱼种", filtered) }
+                        else { addCustom }
                     }
                 }
                 .padding(16)
@@ -156,11 +155,9 @@ struct SpeciesPicker: View {
             .foregroundColor(Theme.ink2)
     }
 
-    private var recent: [SpeciesItem] { filtered.filter { $0.isUsed } }
-    private var library: [SpeciesItem] { filtered.filter { !$0.isUsed } }
-
     private var filtered: [SpeciesItem] {
-        // 候选里可能还留着带标点的老名字：显示前统一洗干净，重名的合成一条
+        // 候选里可能还留着带标点的老名字：显示前统一洗干净，重名的合成一条。
+        // 顺序由 AppState 按「用过的次数从多到少」排好，这里只做关键词过滤。
         var seen = Set<String>()
         let base: [SpeciesItem] = app.speciesCandidates.compactMap { item in
             let name = SpeciesRules.clean(item.name)
