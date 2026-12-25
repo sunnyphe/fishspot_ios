@@ -2,6 +2,7 @@
 
 | 版本 | 构建 | 产物 | 大小 | SHA-256 | Workflow |
 | --- | --- | --- | --- | --- | --- |
+| v1.12.1 | 191 | `Fishspot-iOS-v1.12.1-unsigned.ipa`（生产版）<br>`FishspotTest-iOS-v1.12.1-unsigned.ipa`（测试版） | 5314215 B<br>5334311 B | `2c3df8e89825cdd1175d9f2ed3aae1e61660aa8beaac2547b834f98b10af7a7f`<br>`d8785a31a1213b8e7a1b8abbd533d491dfe82916556944f4cfe338e2ad8ccdc8` | run 51733027671 |
 | v1.11.0 | 187 | `Fishspot-iOS-v1.11.0-unsigned.ipa`（生产版）<br>`FishspotTest-iOS-v1.11.0-unsigned.ipa`（测试版） | 5305947 B<br>5314966 B | `ce49f73c84195cb4abddd882bdb3dc3d3124e48f2666a7322bbd76652d2418c2`<br>`765d127c49a36baf4f91fc3d18431cd7191941f063e3ecc20bf6d50a51ab00bd` | run 51372265912 |
 | v1.10.34 | 176 | `Fishspot-iOS-v1.10.34-unsigned.ipa`（生产版）<br>`FishspotTest-iOS-v1.10.34-unsigned.ipa`（测试版） | 2885668 B<br>2892642 B | `70b16379849c3a6b89f9ef281aa46c61968f4a5ea53729cd34754f7b82a53f48`<br>`6f4b11dc5cff43df42ca9c5a8ae142341320ca22b058ab92cc72e860ea94d91e` | run 51075879782 |
 | v1.10.33 | 175 | `Fishspot-iOS-v1.10.33-unsigned.ipa`（生产版）<br>`FishspotTest-iOS-v1.10.33-unsigned.ipa`（测试版） | 2883766 B<br>2890872 B | `31f66b4966c9f922950f0051d4bf3f26712709988f50280c19293905c7b7f186`<br>`12088f77b75ae80f9fe33c471d9e8bb26fdc9dd36b271e71d73d0c150da88191` | run 51058784042 |
