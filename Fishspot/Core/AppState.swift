@@ -621,6 +621,19 @@ final class AppState: ObservableObject {
         filter = "全部"
     }
 
+    /// 注销账号：服务端删除账号与云端数据后，清空本机全部缓存并回到登录页。
+    func deleteAccount() async {
+        guard token != nil else { return }
+        do {
+            let _: SimpleOK = try await APIClient.shared.delete("/api/me")
+            logout()
+            AppEnvironmentReset.resetLocalDataForAccountDeletion()
+            showToast("账号已注销")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     // MARK: - 数据
 
     func loadSpots() async {

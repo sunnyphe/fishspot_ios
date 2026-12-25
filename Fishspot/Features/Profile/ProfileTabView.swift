@@ -8,6 +8,8 @@ struct ProfileTabView: View {
 
     @State private var legalDoc: LegalDoc?
     @State private var confirmLogout = false
+    @State private var confirmDelete = false
+    @State private var deletingAccount = false
     @State private var showPwd = false
     // 开发阶段临时功能：正式版移除（连同 DebugLog.swift 与菜单里的开关）
     @AppStorage(DebugLog.enabledKey) private var debugLogUpload = true
@@ -125,11 +127,38 @@ struct ProfileTabView: View {
             debugLogRow
             divider
             #endif
+            deleteRow
+            divider
             logoutRow
         }
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: Theme.ink.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+
+    /// 注销账号（App Store 审核要求：支持注册的 App 必须提供 App 内注销入口）。
+    private var deleteRow: some View {
+        Button {
+            confirmDelete = true
+        } label: {
+            rowContent(icon: "person.crop.circle.badge.xmark",
+                       title: deletingAccount ? "正在注销…" : "注销账号",
+                       danger: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(deletingAccount)
+        .confirmationDialog("确定注销账号？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("确认注销", role: .destructive) {
+                Task {
+                    deletingAccount = true
+                    await app.deleteAccount()
+                    deletingAccount = false
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("注销后将永久删除你的账号、云端素材和本机数据，无法恢复。如正在订阅会员，请先在系统「订阅」中取消，注销账号不会自动取消订阅。")
+        }
     }
 
     /// 退出登录这一行。确认框必须挂在这个按钮本身上：挂在页面根视图时，

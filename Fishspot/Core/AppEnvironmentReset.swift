@@ -21,6 +21,17 @@ enum AppEnvironmentReset {
         defaults.set(current, forKey: markerKey)
     }
 
+    /// 注销账号成功后清空本机全部数据（相册缓存、素材、队列、登录态等），
+    /// 保留环境标记，避免下次启动重复执行环境迁移清理。
+    static func resetLocalDataForAccountDeletion() {
+        let defaults = UserDefaults.standard
+        let marker = defaults.string(forKey: markerKey)
+        clearLocalData(defaults: defaults)
+        if let marker {
+            defaults.set(marker, forKey: markerKey)
+        }
+    }
+
     private static func clearLocalData(defaults: UserDefaults) {
         let fm = FileManager.default
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
