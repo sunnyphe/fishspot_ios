@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// 「我的 → 成为会员 / 会员中心」：
@@ -196,8 +197,17 @@ struct MembershipView: View {
     }
 
     private func priceText(id: String, fallback: String) -> String {
+        // 会员中心统一展示人民币：StoreKit 的 displayPrice 会跟随 Apple ID 所在店面
+        // （美区账号会显示成 $0.99）。中国区定价与 fallback 保持一致，非 CNY 店面直接显示人民币价。
         guard let product = store.product(for: id) else { return fallback }
-        return product.displayPrice
+        if product.priceFormatStyle.currencyCode == "CNY" {
+            let formatter = NumberFormatter()
+            formatter.numberStyle = .currency
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.currencyCode = "CNY"
+            return formatter.string(from: NSDecimalNumber(decimal: product.price)) ?? fallback
+        }
+        return fallback
     }
 
     /// 会员到期提示：明确当前仅保留云端素材查看/下载，不再提供云端备份

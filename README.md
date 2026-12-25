@@ -2,7 +2,7 @@
 
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.12.1**（`MARKETING_VERSION = 1.12.1`）
+- 版本：**v1.12.2**（`MARKETING_VERSION = 1.12.2`）
 - 双版本（v1.10.27 起）：
   - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
     接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
@@ -46,8 +46,8 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两
 2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.12.1-unsigned.ipa`，
-   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.12.1-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.12.2-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.12.2-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 26）：
@@ -239,6 +239,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.12.2 | 2026-12-25 | 会员中心订阅价格统一显示人民币：中国区月付 ¥5.00 / 年付 ¥50.00，不再跟随美区 Apple ID 显示为美元（StoreKit 店面为 CNY 时按本地化人民币格式展示，其他店面直接显示人民币定价） |
 | v1.12.1 | 2026-12-25 | ①新增 App 内「注销账号」（我的 → 注销账号）：确认后服务端删除账号、云端素材与文件（他人导入仍引用的文件保留），本机缓存与登录态一并清空，满足 App Store 5.1.1(v)；②隐私政策同步补充 App 内注销路径 |
 | v1.12.0 | 2026-12-25 | ①用户协议与隐私政策更新：删除「500 米范围」表述，地图补充苹果官方地图；重写存储期限（用户主动删除自行负责、平台无法恢复；免费用户无数据保障；不再续费会员仅保留已同步云端素材下载、不再提供云端备份与同步）；②会员到期/不再续费：App Store 订阅交易 JWS 上报服务端验签（固定 Apple 根证书指纹 + x5c 证书链 + ES256）并接入 App Store 服务器通知，记录到期时间与历史会员标记；非会员/到期会员禁止云端上传与同步写入（服务端 403），到期会员改为只读云端模式，可查看/下载已同步素材，本地新素材仍可继续使用；上传队列暂停并提示续费续传；会员中心增加到期状态与续费入口；③修复同步队列条目较多时「清除已完成记录」按钮被底部标签栏遮挡；④生产版编译排除调试日志上传及设备标识采集 |
 | v1.11.0 | 2026-12-23 | 五模块成熟方案改造（第一批）：①选图/拍摄替换为 HXPhotoPicker 5.0.5（系统相册选图、连续滑动多选、预览、已有素材去重、相机拍摄），CI 升级选用 Xcode 26；②生产环境同步上传改为 App 预签名直传 OSS：原片 4MB 分片与 App 本机生成的衍生文件直接 PUT 到 OSS，ECS 只负责会话签发、校验与元数据入库，保留断点续传与幂等重试，测试环境自动回落原有 ECS 分片上传；③分享页主图切换改用 Swiper 11（本地 vendor 资源），保留 24 小时有效期、微信卡片样式、视频控件与原有分享流程；④登录新增本机设备信任凭证：滑块通过或登录后 30 天内同一设备免滑块，凭证失效自动退回滑块，手机号字段支持系统密码自动填充；⑤后端新增 `/api/health` 健康检查、固定依赖 `requirements.txt` 与备份脚本纳管，后台代码建立本地 git 版本管理 |
