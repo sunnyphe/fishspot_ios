@@ -34,7 +34,8 @@ jobs:
         run: |
           xcodebuild -project Fishspot.xcodeproj -scheme Fishspot -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG SWIFT_OPTIMIZATION_LEVEL=-Onone build
 
       - name: Boot simulator and capture
         env:
@@ -119,8 +120,9 @@ jobs:
 
           for SHOT in album map detail membership mine; do
             xcrun simctl terminate "$DEV" com.pheapp.fishspot || true
-            SIMCTL_CHILD_FS_SHOT=$SHOT xcrun simctl launch "$DEV" com.pheapp.fishspot
-            sleep 18
+            sleep 2
+            xcrun simctl launch "$DEV" com.pheapp.fishspot -FS_SHOT "$SHOT"
+            if [ "$SHOT" = "album" ]; then sleep 45; else sleep 20; fi
             xcrun simctl io "$DEV" screenshot "shot-$SHOT.png"
             echo "captured $SHOT"
           done

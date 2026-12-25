@@ -383,6 +383,19 @@ final class AppState: ObservableObject {
 
     // MARK: - 生命周期
 
+    /// App Store 截屏入口：优先读环境变量 FS_SHOT，其次读启动参数 -FS_SHOT <name>（UserDefaults 参数域）。
+    /// Release 构建恒为 nil。
+    static var storeShot: String? {
+        #if DEBUG
+        let v = ProcessInfo.processInfo.environment["FS_SHOT"]
+            ?? UserDefaults.standard.string(forKey: "FS_SHOT")
+        guard let v, !v.isEmpty else { return nil }
+        return v
+        #else
+        return nil
+        #endif
+    }
+
     #if DEBUG
     private func bootForStoreShot(_ shot: String) async {
         token = "store-shot"
@@ -414,9 +427,9 @@ final class AppState: ObservableObject {
 
     func boot() async {
         #if DEBUG
-        // App Store 截屏专用（仅模拟器 Debug 构建，环境变量 FS_SHOT）：
+        // App Store 截屏专用（仅模拟器 Debug 构建，FS_SHOT 环境变量/启动参数）：
         // 不联网、不读 Keychain，直接用注入沙箱的本地快照渲染真实界面。
-        if let shot = ProcessInfo.processInfo.environment["FS_SHOT"], !shot.isEmpty {
+        if let shot = AppState.storeShot {
             await bootForStoreShot(shot)
             return
         }

@@ -196,7 +196,7 @@ struct SpotsMapView: View {
         .onAppear {
             applyFocusIfNeeded()
             #if DEBUG
-            if ProcessInfo.processInfo.environment["FS_SHOT"] == "map", selected == nil {
+            if AppState.storeShot == "map", selected == nil {
                 selected = pinned.first
             }
             #endif

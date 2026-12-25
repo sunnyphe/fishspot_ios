@@ -429,7 +429,7 @@ struct MembershipView: View {
                             .background(Theme.primary)
                             .clipShape(Capsule())
                     }
-                    Text("当前为按月订阅，订阅年度会员后折合约 ¥4.17 / 月。")
+                    Text("当前为按月订阅，订阅年度会员后折合约 ¥4.15 / 月。")
                         .font(.system(size: 12))
                         .foregroundColor(Theme.ink2)
                         .lineSpacing(2)
