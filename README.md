@@ -2,7 +2,7 @@
 
 「小包钓点」的 iOS 客户端。UI、配色、交互对齐手机版网页（`webapp/static`）。
 
-- 版本：**v1.11.0**（`MARKETING_VERSION = 1.11.0`）
+- 版本：**v1.12.0**（`MARKETING_VERSION = 1.12.0`）
 - 双版本（v1.10.27 起）：
   - **生产版** `Fishspot`：显示名「小包钓点」，Bundle ID `com.pheapp.fishspot`，
     接口 `https://xiaobaodiaodian.xiaobaodiaoyu.cn`，深链 `fishspot://`
@@ -46,8 +46,8 @@ CI 每次 push 到 `main` 或打 `v*` tag 都会构建**生产版与测试版两
 2. 分别 `xcodebuild archive`，参数带 `CODE_SIGNING_ALLOWED=NO`、`CODE_SIGNING_REQUIRED=NO`、
    `CODE_SIGN_IDENTITY=""`；
 3. 校验两个产物确实没有签名（`codesign -dv` 不含 `Authority=Apple`），并打印 Bundle ID / API 地址；
-4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.11.0-unsigned.ipa`，
-   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.11.0-unsigned.ipa`；
+4. 打包成 `Payload/Fishspot.app` → `Fishspot-iOS-v1.12.0-unsigned.ipa`，
+   `Payload/FishspotTest.app` → `FishspotTest-iOS-v1.12.0-unsigned.ipa`；
 5. 上传为 Actions artifact（保留 90 天）；打 tag 时同时挂到 Release。
 
 本地构建（需要 macOS + Xcode 26）：
@@ -192,7 +192,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
   该目录已加入 `.gitignore`，不推送 GitHub。
 - App 端网络失败时日志留在本机 `Application Support/FishspotDebugLog/pending.json`，
   自动退避重试，回到前台/重新启动后继续补传；进后台时立即落盘并尝试刷新。
-- 正式版移除清单见 `Fishspot/Core/DebugLog.swift` 顶部注释。
+- 生产版（`Fishspot`）不定义 `FS_ALLOW_DEBUG_LOG` 编译条件：`DebugLog` 编译为静默空实现，`ProfileTabView` 不显示开关，日志与设备标识不会采集或上传；测试版 `FishspotTest` 仍保留便于调试。
 
 ## 双向同步（v1.4.0）
 
@@ -239,6 +239,7 @@ xcodebuild -project Fishspot.xcodeproj -scheme Fishspot \
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.12.0 | 2026-12-25 | ①用户协议与隐私政策更新：删除「500 米范围」表述，地图补充苹果官方地图；重写存储期限（用户主动删除自行负责、平台无法恢复；免费用户无数据保障；不再续费会员仅保留已同步云端素材下载、不再提供云端备份与同步）；②会员到期/不再续费：App Store 订阅交易 JWS 上报服务端验签（固定 Apple 根证书指纹 + x5c 证书链 + ES256）并接入 App Store 服务器通知，记录到期时间与历史会员标记；非会员/到期会员禁止云端上传与同步写入（服务端 403），到期会员改为只读云端模式，可查看/下载已同步素材，本地新素材仍可继续使用；上传队列暂停并提示续费续传；会员中心增加到期状态与续费入口；③修复同步队列条目较多时「清除已完成记录」按钮被底部标签栏遮挡；④生产版编译排除调试日志上传及设备标识采集 |
 | v1.11.0 | 2026-12-23 | 五模块成熟方案改造（第一批）：①选图/拍摄替换为 HXPhotoPicker 5.0.5（系统相册选图、连续滑动多选、预览、已有素材去重、相机拍摄），CI 升级选用 Xcode 26；②生产环境同步上传改为 App 预签名直传 OSS：原片 4MB 分片与 App 本机生成的衍生文件直接 PUT 到 OSS，ECS 只负责会话签发、校验与元数据入库，保留断点续传与幂等重试，测试环境自动回落原有 ECS 分片上传；③分享页主图切换改用 Swiper 11（本地 vendor 资源），保留 24 小时有效期、微信卡片样式、视频控件与原有分享流程；④登录新增本机设备信任凭证：滑块通过或登录后 30 天内同一设备免滑块，凭证失效自动退回滑块，手机号字段支持系统密码自动填充；⑤后端新增 `/api/health` 健康检查、固定依赖 `requirements.txt` 与备份脚本纳管，后台代码建立本地 git 版本管理 |
 | v1.10.34 | 2026-12-22 | ①修复地图「钓点分布」选择钓点后仍被面板遮挡：遮挡高度测量改为异步回传并在布局变化后自动重新居中，偏移换算改用 visibleMapRect 地图点，测量缺失时按面板固定高度兜底；②「钓点分布」面板下移贴住底部标签栏，去掉之间缝隙；③「关于小包钓点」logo 改用橙色小包钓点品牌图标；④「我的」底部去掉版本号与「一个相册即是一个钓点」文案；⑤会员中心去掉「云端同步已开启，感谢你的支持。」与「开通方式 / 小包钓点账号」；⑥全屏照片旋转/翻转改为视图变换实时渲染，确认后当前全览立即生效无需退出重进 |
 | v1.10.33 | 2026-12-22 | ①全屏照片「旋转 / 左右翻转」改为仅调整 App 内显示方向元数据（不改写原文件、不直接存相册），长按「保存」才按当前方向导出保存；会员方向随云端同步；②「登录方式」按机型自动识别面容登录 / 指纹登录并去掉说明文字；③「我的」同步队列进行中只显示橙色小点、会员栏去掉「已开通」、新增「关于小包钓点」（官网、备案号、意见反馈：文字 + 联系方式 + 最多 5 个图片/视频附件，后台入库并短信提醒）；④启动静默检查版本更新：可选更新可稍后、强制更新显示遮罩需跳转 App Store；⑤同步队列按 CPU / 内存占用动态调整并发（上限 8），全局 5xx 退避与抖动重试；⑥修复地图「钓点分布」选中钓点后布局变化仍可能被卡片遮挡；⑦会员中心进入时刷新服务端月度 / 年度方案 |

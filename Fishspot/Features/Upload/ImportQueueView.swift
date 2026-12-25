@@ -23,6 +23,9 @@ struct ImportQueueView: View {
                 actions
             }
             .padding(16)
+            // 底部标签栏是覆盖在页面之上的固定层，必须预留高度，否则队列很长时
+            // 「清除已完成记录」会滚到标签栏下面被遮住。
+            .padding(.bottom, ClassicTabBar.contentHeight + 16)
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("同步队列")

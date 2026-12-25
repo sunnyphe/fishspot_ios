@@ -305,7 +305,7 @@ struct UploadSheet: View {
     /// 入队。`noGps` 非空时先把「无定位照片/视频」这个相册准备好，再一并入队。
     private func commit(withGps: [PendingItem], noGps: [PendingItem]) {
         let existedUuids = Set(app.spots.compactMap { $0.uuid })
-        let localOnly = SyncService.shared.localOnly
+        let localOnly = !SyncService.shared.canBackupToCloud
         var batch: [PickedMedia] = []
         for item in withGps {
             var m = item.media

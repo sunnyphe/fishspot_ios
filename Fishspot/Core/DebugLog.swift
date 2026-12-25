@@ -1,5 +1,7 @@
 import Foundation
 
+#if FS_ALLOW_DEBUG_LOG
+
 /// 开发阶段调试日志。
 ///
 /// 打开「我的 → 调试日志上传」后，App 的运行日志会按小批量实时上传到服务端，
@@ -249,3 +251,23 @@ final class DebugLog {
         return "v\(v)(\(b))"
     }
 }
+
+#else
+
+/// 正式版（App Store 构建）不包含调试日志上传能力：所有调用静默无操作。
+final class DebugLog {
+    static let shared = DebugLog()
+    static let enabledKey = "fs_debugLogUpload"
+    static var isEnabledNow: Bool { false }
+
+    func bootstrap() {}
+    func flushNow() {}
+    func setEnabled(_ on: Bool) {}
+    func log(_ level: String, _ message: String) {}
+
+    static func info(_ message: String) {}
+    static func warn(_ message: String) {}
+    static func error(_ message: String) {}
+}
+
+#endif

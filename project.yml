@@ -7,8 +7,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "1.11.0"
-    CURRENT_PROJECT_VERSION: "110"
+    MARKETING_VERSION: "1.12.0"
+    CURRENT_PROJECT_VERSION: "111"
     SWIFT_VERSION: "5.0"
 packages:
   HXPhotoPicker:
@@ -87,6 +87,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: "NO"
         ENABLE_BITCODE: "NO"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: FS_ALLOW_DEBUG_LOG
     info:
       path: FishspotTest/Info.plist
       properties:

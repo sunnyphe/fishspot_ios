@@ -80,12 +80,13 @@ struct ProfileTabView: View {
                 MembershipView()
             } label: {
                 rowContent(icon: "crown.fill",
-                           title: membership.isMember ? "会员中心" : "成为会员")
+                           title: membership.isMember ? "会员中心"
+                               : (membership.isExpiredMember ? "续费会员" : "成为会员"))
             }
             .buttonStyle(.plain)
             divider
-            // 非会员为纯本地模式，不存在同步队列；会员才显示上传/下载任务
-            if membership.isMember {
+            // 非会员为纯本地模式，不存在同步队列；会员及到期会员（可下载云端素材）显示队列
+            if membership.isMember || membership.isExpiredMember {
                 NavigationLink {
                     ImportQueueView()
                 } label: {
@@ -120,8 +121,10 @@ struct ProfileTabView: View {
                 showPwd = true
             }
             divider
+            #if FS_ALLOW_DEBUG_LOG
             debugLogRow
             divider
+            #endif
             logoutRow
         }
         .background(Color.white)

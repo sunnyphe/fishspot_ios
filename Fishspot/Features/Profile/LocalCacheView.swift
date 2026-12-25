@@ -81,7 +81,7 @@ struct LocalCacheView: View {
                 OriginalStore.clearAll(preserving: SyncService.shared.localMediaUuids
                                        .union(breakdown.otherOriginalStems))
                 reload()
-                app.showToast(SyncService.shared.localOnly
+                app.showToast(!SyncService.shared.canBackupToCloud
                               ? "已清理缓存，本机本地素材已保留"
                               : "已清理原图缓存")
             }
@@ -95,7 +95,7 @@ struct LocalCacheView: View {
                                       preservingStems: breakdown.otherPreviewStems)
                 ImageCache.shared.removeAll()
                 reload()
-                app.showToast(SyncService.shared.localOnly
+                app.showToast(!SyncService.shared.canBackupToCloud
                               ? "已清理缓存，本机本地素材已保留"
                               : "已清理兼容预览")
             }

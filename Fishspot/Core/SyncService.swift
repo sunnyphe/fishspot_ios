@@ -170,8 +170,18 @@ final class SyncService: ObservableObject {
     private(set) var spots: [Spot] = []
     /// 正在向服务端查询地名的钓点 uuid（名称右下角「查询钓点……」状态）
     @Published private(set) var namingSpotUuids: Set<String> = []
-    /// 非会员模式：只在本地管理，不拉取也不推送云端
-    private(set) var localOnly = false
+    /// 访问模式：
+    /// - local：从未开通过会员，纯本地，不拉取也不推送云端
+    /// - readOnly：会员已到期/不再续费，可拉取并下载已同步至云端的素材，但禁止新的云端备份与写入
+    /// - cloud：有效会员，正常双向同步
+    enum AccessMode { case local, readOnly, cloud }
+    private(set) var accessMode: AccessMode = .local
+    /// 纯本地模式（兼容旧逻辑：不拉取、不上传、本地记录标记 local）
+    var localOnly: Bool { accessMode == .local }
+    /// 是否可以从云端拉取/下载（有效会员或已到期会员）
+    var canReadCloud: Bool { accessMode != .local }
+    /// 是否允许写入云端（上传、同步上行、云端素材编辑）
+    var canBackupToCloud: Bool { accessMode == .cloud }
     private var snapshot = SyncSnapshot()
     private var outbox: [OutboxOp] = []
     private var accountId: Int?
@@ -197,22 +207,33 @@ final class SyncService: ObservableObject {
         (m.local ?? false) || m.playStatus == "local"
     }
 
-    /// 关闭/开启非会员本地模式；返回是否发生变化
+    /// 更新会员访问模式；返回模式是否发生变化
     @discardableResult
-    func setLocalOnly(_ on: Bool) -> Bool {
-        guard localOnly != on else { return false }
-        localOnly = on
-        if !on {
-            // 刚刚开通会员：后台补一次云端同步
+    func setMembership(active: Bool, expired: Bool) -> Bool {
+        let next: AccessMode = active ? .cloud : (expired ? .readOnly : .local)
+        guard accessMode != next else { return false }
+        accessMode = next
+        if next != .local {
+            // 开通会员/会员到期：后台同步一次（readOnly 只拉取，不上行）
             Task { [weak self] in
                 guard let self else { return }
                 await self.refreshRules()
-                await self.syncNow()
-                await self.backfillProvisionalNames(force: true)
+                if self.canBackupToCloud {
+                    await self.syncNow()
+                    await self.backfillProvisionalNames(force: true)
+                } else {
+                    await self.pullNow()
+                }
                 self.onSpotsChanged?()
             }
         }
         return true
+    }
+
+    /// 兼容旧调用：仅用于纯本地/云端两态
+    @discardableResult
+    func setLocalOnly(_ on: Bool) -> Bool {
+        setMembership(active: !on, expired: false)
     }
 
     private func syncProtectedMedia() {
@@ -253,7 +274,7 @@ final class SyncService: ObservableObject {
             lastAccountId = acc
             loaded = true
         }
-        if localOnly {
+        if !canBackupToCloud {
             // 清掉以前导入中途崩溃/取消留下的空钓点，避免相册列表底部出现「无素材」
             pruneEmptyLocalSpots()
             scheduleLocalPosterBackfill()
@@ -275,11 +296,16 @@ final class SyncService: ObservableObject {
             guard let self else { return }
             await self.refreshRules()
             guard self.activationGeneration == gen, self.accountId == acc else { return }
-            await self.syncNow()
-            guard self.activationGeneration == gen, self.accountId == acc else { return }
-            await self.backfillProvisionalNames(force: true)
-            guard self.activationGeneration == gen, self.accountId == acc else { return }
-            self.schedulePendingNameRetryIfNeeded()
+            if self.canBackupToCloud {
+                await self.syncNow()
+                guard self.activationGeneration == gen, self.accountId == acc else { return }
+                await self.backfillProvisionalNames(force: true)
+                guard self.activationGeneration == gen, self.accountId == acc else { return }
+                self.schedulePendingNameRetryIfNeeded()
+            } else {
+                // 会员已到期：只拉取/下载云端已有素材，不上行
+                await self.pullNow()
+            }
             self.onSpotsChanged?()
         }
     }
@@ -451,7 +477,7 @@ final class SyncService: ObservableObject {
     /// 清理非会员本地残留的空钓点（没有任何有效素材，且不是「无定位照片/视频」）。
     /// 以前在扫描素材阶段就建点，取消导入或导入中崩溃会留下这些点。
     private func pruneEmptyLocalSpots() {
-        guard localOnly else { return }
+        guard !canBackupToCloud else { return }
         let used = Set(snapshot.media.filter { !$0.isDeleted }.map { $0.spotUuid })
         let before = snapshot.spots.count
         snapshot.spots.removeAll { s in
@@ -463,7 +489,7 @@ final class SyncService: ObservableObject {
 
     /// 补生成缺失的本地素材封面：只在本机原片还在时做，串行执行避免一次导入后集中吃内存。
     private func scheduleLocalPosterBackfill() {
-        guard localOnly else { return }
+        guard !canBackupToCloud else { return }
         let items = snapshot.media.filter { !$0.isDeleted && SyncService.isLocalMedia($0) }
         let missing = items.filter { m in
             LocalPreview.existingPoster(mediaUuid: m.uuid) == nil
@@ -555,7 +581,7 @@ final class SyncService: ObservableObject {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let spot = SyncSpot(uuid: uuid, name: name, lat: lat, lng: lng, place: place,
                             note: note, species: species, updatedTs: nowMs(),
-                            kind: kind, local: localOnly ? true : nil)
+                            kind: kind, local: canBackupToCloud ? nil : true)
         snapshot.spots.append(spot)
         var fields: [String: Any] = ["name": name, "place": place, "note": note]
         if let lat, let lng {
@@ -586,7 +612,7 @@ final class SyncService: ObservableObject {
             snapshot.spots[i].isDeleted = false
             snapshot.spots[i].updatedTs = nowMs()
             snapshot.spots[i].kind = SpotRules.noGpsKind
-            if localOnly { snapshot.spots[i].local = true }
+            if !canBackupToCloud { snapshot.spots[i].local = true }
             enqueue(entity: "spot", op: "create", uuid: uuid,
                     fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
                              "place": "", "note": ""])
@@ -595,7 +621,7 @@ final class SyncService: ObservableObject {
                                            lat: nil, lng: nil, place: "",
                                            note: "", updatedTs: nowMs(),
                                            kind: SpotRules.noGpsKind,
-                                           local: localOnly ? true : nil))
+                                           local: canBackupToCloud ? nil : true))
             // 不能带 lat/lng：带了就成了一个真实钓点，会跑到地图上去
             enqueue(entity: "spot", op: "create", uuid: uuid,
                     fields: ["name": SpotRules.noGpsName, "kind": SpotRules.noGpsKind,
@@ -640,6 +666,18 @@ final class SyncService: ObservableObject {
     /// 队列里、只存在于本机的素材不在快照里，任何「改素材」的操作都应当先问这一句。
     func hasMedia(uuid: String) -> Bool {
         snapshot.media.contains { $0.uuid == uuid && !$0.isDeleted }
+    }
+
+    /// 这条素材是否本地素材（非云端备份数据）
+    func isLocalMedia(uuid: String) -> Bool {
+        guard let m = snapshot.media.first(where: { $0.uuid == uuid && !$0.isDeleted }) else { return false }
+        return SyncService.isLocalMedia(m)
+    }
+
+    /// 这个钓点是否本地钓点（未同步到云端）
+    func isLocalSpot(uuid: String) -> Bool {
+        guard let s = snapshot.spots.first(where: { $0.uuid == uuid && !$0.isDeleted }) else { return false }
+        return s.local ?? false
     }
 
     func localUpdateMedia(uuid: String, fields: [String: Any]) -> [Spot] {
@@ -743,11 +781,20 @@ final class SyncService: ObservableObject {
 
     func syncNow() async {
         guard let _ = accountId, !localOnly else { return }
-        await pushPending()
+        if canBackupToCloud { await pushPending() }
         await pullChanges()
         pruneOutbox()
         persist()
         spots = derive()
+    }
+
+    /// 只拉取云端的只读同步（会员到期后仍可查看/下载已同步素材）
+    func pullNow() async {
+        guard let _ = accountId, canReadCloud else { return }
+        await pullChanges()
+        persist()
+        spots = derive()
+        syncProtectedMedia()
     }
 
     private func pushPending() async {
@@ -1032,8 +1079,8 @@ final class SyncService: ObservableObject {
     // MARK: - 落盘
 
     private func enqueue(entity: String, op: String, uuid: String, fields: [String: Any]) {
-        // 非会员本地模式：所有改动只落本机，不产生云端待同步操作
-        guard !localOnly else { return }
+        // 非会员/会员到期只读：所有改动只落本机，不产生云端待同步操作
+        guard canBackupToCloud else { return }
         let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data("{}".utf8)
         outbox.append(OutboxOp(entity: entity, op: op, uuid: uuid,
                                payload: String(data: data, encoding: .utf8) ?? "{}",

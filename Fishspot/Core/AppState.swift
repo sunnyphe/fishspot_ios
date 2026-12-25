@@ -120,12 +120,21 @@ final class AppState: ObservableObject {
     private var shareImporting = false
 
     init() {
-        // 会员状态决定本地/云端模式：非会员只在本机使用，不拉取也不上传云端
-        SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
+        // 会员状态决定访问模式：有效会员双向同步；到期会员只读云端；从未开通纯本地。
+        SyncService.shared.setMembership(active: MembershipStore.shared.isMember,
+                                         expired: MembershipStore.shared.isExpiredMember)
+        MembershipStore.shared.onServerAccountUpdated = { [weak self] acc in
+            Task { @MainActor in
+                guard let self else { return }
+                self.account = acc
+                APIClient.shared.mediaToken = acc.mediaToken
+            }
+        }
         MembershipStore.shared.$isMember
+            .combineLatest(MembershipStore.shared.$isExpiredMember)
             .receive(on: RunLoop.main)
-            .sink { [weak self] member in
-                self?.applyMembership(member)
+            .sink { [weak self] member, expired in
+                self?.applyMembership(member, expired: expired)
             }
             .store(in: &cancellables)
         SyncService.shared.$namingSpotUuids
@@ -153,6 +162,19 @@ final class AppState: ObservableObject {
     }
 
     var isMember: Bool { MembershipStore.shared.isMember }
+    var isExpiredMember: Bool { MembershipStore.shared.isExpiredMember }
+    /// 是否可以编辑该钓点（会员到期后云端素材只读，本地素材照常可编辑）
+    func canEdit(_ spot: Spot) -> Bool {
+        if SyncService.shared.canBackupToCloud || SyncService.shared.localOnly { return true }
+        guard let uuid = spot.uuid, !uuid.isEmpty else { return true }
+        return SyncService.shared.isLocalSpot(uuid: uuid)
+    }
+    func canEdit(_ media: MediaItem) -> Bool {
+        if SyncService.shared.canBackupToCloud || SyncService.shared.localOnly { return true }
+        guard let uuid = media.uuid, !uuid.isEmpty else { return true }
+        if !SyncService.shared.hasMedia(uuid: uuid) { return true }
+        return SyncService.shared.isLocalMedia(uuid: uuid)
+    }
 
     /// 这个钓点是否正在等待服务端返回地名
     func isNamingSpot(_ spot: Spot) -> Bool {
@@ -160,11 +182,14 @@ final class AppState: ObservableObject {
         return namingSpotUuids.contains(u)
     }
 
-    private func applyMembership(_ member: Bool) {
-        let changed = SyncService.shared.setLocalOnly(!member)
-        if !member { return }
+    private func applyMembership(_ member: Bool, expired: Bool) {
+        let changed = SyncService.shared.setMembership(active: member, expired: expired)
+        if !member {
+            if expired { UploadManager.shared.pauseForNoCloudBackup() }
+            return
+        }
         guard changed, account != nil else { return }
-        // 刚开通会员：恢复云端队列并同步一次
+        // 刚开通/续费会员：恢复云端队列并同步一次
         UploadManager.shared.retryAll()
         Task { [weak self] in
             await SyncService.shared.syncNow()
@@ -231,7 +256,10 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me", attempts: 1, timeout: 8)
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
+            MembershipStore.shared.accountId = me.id
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan,
+                                                   expired: me.serverMemberExpired,
+                                                   expiresAt: me.serverMemberExpiresAt)
         } catch {
             // 网络失败沿用本地已有会员状态
         }
@@ -365,7 +393,10 @@ final class AppState: ObservableObject {
             let me: Account = try await APIClient.shared.get("/api/me", attempts: 1, timeout: 8)
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
+            MembershipStore.shared.accountId = me.id
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan,
+                                                   expired: me.serverMemberExpired,
+                                                   expiresAt: me.serverMemberExpiresAt)
             AccountMediaCache.recordAccount(me.id)
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             DebugLog.info("启动：登录态恢复成功 user=\(me.id) mustChangePwd=\(mustChangePwd)")
@@ -373,7 +404,8 @@ final class AppState: ObservableObject {
             if faceIDEnabled { Keychain.save(saved, for: "fs_bio_token") }
             if !mustChangePwd {
                 // 本地缓存同步读取（activate 内部已改为网络同步放后台），首屏立刻可进
-                SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
+                SyncService.shared.setMembership(active: MembershipStore.shared.isMember,
+                                                 expired: MembershipStore.shared.isExpiredMember)
                 await loadSpots()
                 DebugLog.info("启动：本地钓点加载完成 count=\(spots.count)")
                 // 上次没传完的任务，登录态恢复后立刻续传
@@ -442,13 +474,17 @@ final class AppState: ObservableObject {
             token = saved
             account = me
             APIClient.shared.mediaToken = me.mediaToken
-            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan)
+            MembershipStore.shared.accountId = me.id
+            MembershipStore.shared.setServerMember(me.isMemberAccount, plan: me.serverMemberPlan,
+                                                   expired: me.serverMemberExpired,
+                                                   expiresAt: me.serverMemberExpiresAt)
             AccountMediaCache.recordAccount(me.id)
             Keychain.save(saved, for: "fs_token")
             mustChangePwd = (me.mustChangePwd ?? 0) == 1
             justLoggedIn = true
             if !mustChangePwd {
-                SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
+                SyncService.shared.setMembership(active: MembershipStore.shared.isMember,
+                                                 expired: MembershipStore.shared.isExpiredMember)
                 await loadSpots()
                 UploadManager.shared.activate(accountId: me.id)
                 ShareManager.shared.activate(accountId: me.id)
@@ -479,14 +515,18 @@ final class AppState: ObservableObject {
         token = resp.token
         account = resp.account
         if let dt = resp.deviceToken, !dt.isEmpty { DeviceTrust.save(dt) }
-        MembershipStore.shared.setServerMember(resp.account.isMemberAccount, plan: resp.account.serverMemberPlan)
+        MembershipStore.shared.accountId = resp.account.id
+        MembershipStore.shared.setServerMember(resp.account.isMemberAccount, plan: resp.account.serverMemberPlan,
+                                               expired: resp.account.serverMemberExpired,
+                                               expiresAt: resp.account.serverMemberExpiresAt)
         AccountMediaCache.recordAccount(resp.account.id)
         Keychain.save(resp.token, for: "fs_token")
         if faceIDEnabled { Keychain.save(resp.token, for: "fs_bio_token") }
         mustChangePwd = (resp.account.mustChangePwd ?? 0) == 1
         justLoggedIn = true
         if !mustChangePwd {
-            SyncService.shared.setLocalOnly(!MembershipStore.shared.isMember)
+            SyncService.shared.setMembership(active: MembershipStore.shared.isMember,
+                                             expired: MembershipStore.shared.isExpiredMember)
             await loadSpots()
             UploadManager.shared.activate(accountId: resp.account.id)
             ShareManager.shared.activate(accountId: resp.account.id)
@@ -571,7 +611,7 @@ final class AppState: ObservableObject {
         APIClient.shared.mediaToken = nil
         token = nil
         account = nil
-        MembershipStore.shared.setServerMember(false, plan: "")
+        MembershipStore.shared.resetForLogout()
         mustChangePwd = false
         spots = []
         facets = []
@@ -624,6 +664,10 @@ final class AppState: ObservableObject {
     /// 本地改完 → 入队 → 后台同步；返回值表示本地是否已经生效
     @discardableResult
     private func pushLocal(spot: Spot, fields: [String: Any]) -> Bool {
+        guard canEdit(spot) else {
+            showToast("会员已到期，云端素材仅支持查看和下载")
+            return false
+        }
         guard let uuid = spot.uuid, !uuid.isEmpty else {
             showToast("这条数据还没同步好，请稍后重试")
             return false
@@ -639,6 +683,10 @@ final class AppState: ObservableObject {
     func setMediaOrientation(_ media: MediaItem, rotation: Int, flip: Int) {
         let r = MediaTransform.normalize(rotation)
         let f = flip != 0 ? 1 : 0
+        guard canEdit(media) else {
+            showToast("会员已到期，云端素材仅支持查看和下载")
+            return
+        }
         if let uuid = media.uuid, !uuid.isEmpty {
             UploadManager.shared.setLocalOrientation(mediaUuid: uuid, rotation: r, flip: f)
             if SyncService.shared.hasMedia(uuid: uuid) {
@@ -655,6 +703,10 @@ final class AppState: ObservableObject {
 
     @discardableResult
     private func pushLocal(media: MediaItem, fields: [String: Any]) -> Bool {
+        guard canEdit(media) else {
+            showToast("会员已到期，云端素材仅支持查看和下载")
+            return false
+        }
         guard let uuid = media.uuid, !uuid.isEmpty else {
             showToast("这条素材还没同步好，请稍后重试")
             return false
@@ -689,6 +741,7 @@ final class AppState: ObservableObject {
     }
 
     func deleteSpot(_ spot: Spot) async {
+        guard canEdit(spot) else { showToast("会员已到期，云端素材仅支持查看和下载"); return }
         guard let uuid = spot.uuid, !uuid.isEmpty else { showToast("这条数据还没同步好"); return }
         // 先停掉这个相册还没传完的任务：否则相册删了，队列还在把里面的素材往上送，
         // 服务端会按 spotUuid 把钓点重新建出来
@@ -707,6 +760,7 @@ final class AppState: ObservableObject {
     }
 
     func deleteMedia(_ media: MediaItem, spotID: Int) async {
+        guard canEdit(media) else { showToast("会员已到期，云端素材仅支持查看和下载"); return }
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return }
         OriginalStore.remove(for: media)
         LocalPreview.removePoster(mediaUuid: uuid)
@@ -776,6 +830,7 @@ final class AppState: ObservableObject {
     /// 删除单条素材；钓点被删空时返回 true，调用方需要关闭详情页
     @discardableResult
     func removeMedia(_ media: MediaItem, from spot: Spot) async -> Bool {
+        guard canEdit(media) else { showToast("会员已到期，云端素材仅支持查看和下载"); return false }
         guard let uuid = media.uuid, !uuid.isEmpty else { showToast("这条素材还没同步好"); return false }
         OriginalStore.remove(for: media)
         LocalPreview.removePoster(mediaUuid: uuid)

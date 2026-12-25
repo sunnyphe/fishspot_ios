@@ -120,7 +120,13 @@ final class UploadManager: ObservableObject {
         // 上次没来得及生成封面的（例如刚导入就被杀掉），这次补上
         for t in tasks where t.isPending { preparePoster(t.id) }
         notifyLocalChange()
-        if !pending.isEmpty { start() }
+        if !pending.isEmpty {
+            if SyncService.shared.canBackupToCloud {
+                start()
+            } else if SyncService.shared.accessMode == .readOnly {
+                pauseForNoCloudBackup()
+            }
+        }
     }
 
     /// 退到后台：让当前分片传完就停，剩下的下次回前台/下次启动继续
@@ -133,6 +139,7 @@ final class UploadManager: ObservableObject {
     func resumeFromBackground() {
         appActive = true
         guard accountId != nil else { return }
+        guard SyncService.shared.canBackupToCloud else { return }
         retryAfter.removeAll()
         parked.removeAll()
         var changed = false
@@ -147,6 +154,36 @@ final class UploadManager: ObservableObject {
         if changed { persist() }
         pauseRequested = false
         start()
+    }
+
+    /// 会员到期/不再续费：立即停止云端备份，保留未完成任务与本地原片，
+    /// 续费后点「继续上传」从断点接着传。
+    func pauseForNoCloudBackup() {
+        pauseRequested = true
+        workerGeneration += 1
+        for w in workers { w.cancel() }
+        workers.removeAll()
+        workerCount = 0
+        activeIDs.removeAll()
+        retryAfter.removeAll()
+        parked.removeAll()
+        running = false
+        stopResourceMonitor()
+        endBackgroundAssertion()
+        var changed = false
+        for i in tasks.indices where tasks[i].isPending {
+            if tasks[i].status == .uploading || tasks[i].status == .processing {
+                tasks[i].status = .waiting
+                changed = true
+            }
+            let msg = "会员已到期，云端备份已暂停；续费后可继续上传"
+            if tasks[i].message != msg {
+                tasks[i].message = msg
+                changed = true
+            }
+        }
+        if changed { persist() }
+        notifyLocalChange()
     }
 
     /// 退出登录：停掉队列（任务与素材保留，同账号再登录时还能续）
@@ -168,10 +205,10 @@ final class UploadManager: ObservableObject {
 
     // MARK: - 入队
 
-    /// 把选中的素材变成持久化任务，并立即开始上传（非会员则直接本地入库）
+    /// 把选中的素材变成持久化任务，并立即开始上传（非会员/会员到期仅下载时直接本地入库）
     @discardableResult
     func enqueue(_ picks: [PickedMedia], species: String, note: String) -> [String] {
-        if SyncService.shared.localOnly {
+        if !SyncService.shared.canBackupToCloud {
             return enqueueLocal(picks)
         }
         guard let acc = accountId else { return [] }
@@ -387,6 +424,10 @@ final class UploadManager: ObservableObject {
     /// 手动「继续上传 / 全部重试」
     func retryAll() {
         guard accountId != nil else { return }
+        guard SyncService.shared.canBackupToCloud else {
+            if SyncService.shared.accessMode == .readOnly { pauseForNoCloudBackup() }
+            return
+        }
         retryAfter.removeAll()
         parked.removeAll()
         for i in tasks.indices where tasks[i].isPending {
@@ -429,8 +470,8 @@ final class UploadManager: ObservableObject {
     // MARK: - 队列
 
     private func start() {
-        // 非会员不往云端传任何素材
-        guard !SyncService.shared.localOnly else {
+        // 非会员/会员到期不往云端传任何素材
+        guard SyncService.shared.canBackupToCloud else {
             running = false
             return
         }

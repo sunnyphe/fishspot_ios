@@ -106,7 +106,7 @@ struct SpotDetailView: View {
             // 素材链接靠 mediaToken 签名（有效期 24h）。App 常驻后台超过一天再回来时，
             // 旧签名已过期，所有图片/视频都会 403——打开详情先静默续签。
             // 非会员纯本地模式没有云端素材，不需要续签也不需要刷新。
-            if !SyncService.shared.localOnly {
+            if SyncService.shared.canReadCloud {
                 await APIClient.shared.ensureFreshMediaToken()
                 await app.refreshSpot(spot.id)
             }
@@ -1163,7 +1163,8 @@ struct SpotDetailView: View {
 
         do {
             let url = try await ShareManager.shared.createShare(
-                spot: spot, isMember: MembershipStore.shared.isMember)
+                spot: spot,
+                isMember: MembershipStore.shared.isMember || MembershipStore.shared.isExpiredMember)
             sharePayload = SharePayload(items: [url])
         } catch {
             app.showToast(error.localizedDescription)

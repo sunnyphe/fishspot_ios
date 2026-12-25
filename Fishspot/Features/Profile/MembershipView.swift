@@ -8,8 +8,8 @@ struct MembershipView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject private var store = MembershipStore.shared
 
-    private let monthlyFallback = "¥4.99 / 月"
-    private let yearlyFallback = "¥49.99 / 年"
+    private let monthlyFallback = "¥5.00 / 月"
+    private let yearlyFallback = "¥50.00 / 年"
 
     /// 本机 StoreKit 订阅优先，其次取服务端授予的会员方案。
     private var effectivePlanID: String? {
@@ -41,6 +41,7 @@ struct MembershipView: View {
                     }
                 } else {
                     heroCard
+                    if store.isExpiredMember { expiredCard }
                     compareCard
                     plansSection
                 }
@@ -69,7 +70,8 @@ struct MembershipView: View {
             .padding(.bottom, 30)
         }
         .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle(store.isMember ? "会员中心" : "成为会员")
+        .navigationTitle(store.isMember ? "会员中心"
+                         : (store.isExpiredMember ? "续费会员" : "成为会员"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await app.refreshMembership()
@@ -91,10 +93,12 @@ struct MembershipView: View {
             .frame(width: 50, height: 50)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("成为小包钓点会员")
+                Text(store.isExpiredMember ? "续费小包钓点会员" : "成为小包钓点会员")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundColor(.white)
-                Text("开通后即可使用云端同步，照片视频在手机与云端自动保持一致。")
+                Text(store.isExpiredMember
+                     ? "会员已到期：已同步至云端的素材仍可查看和下载，云端备份已暂停；续费后恢复云端同步与备份。"
+                     : "开通后即可使用云端同步，照片视频在手机与云端自动保持一致。")
                     .font(.system(size: 12.5))
                     .foregroundColor(.white.opacity(0.9))
                     .lineSpacing(2)
@@ -196,6 +200,37 @@ struct MembershipView: View {
         return product.displayPrice
     }
 
+    /// 会员到期提示：明确当前仅保留云端素材查看/下载，不再提供云端备份
+    private var expiredCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("会员已到期")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Theme.ink)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+            memberBenefitRow(icon: "arrow.down.circle.fill",
+                             title: "云端已有素材",
+                             value: "可查看和下载",
+                             tint: Theme.ok)
+            Divider().padding(.horizontal, 14)
+            memberBenefitRow(icon: "icloud.slash.fill",
+                             title: "云端同步与备份",
+                             value: "已暂停",
+                             tint: Theme.primaryDark)
+            if store.serverMemberExpiresAt > 0 {
+                Divider().padding(.horizontal, 14)
+                memberBenefitRow(icon: "calendar",
+                                 title: "到期时间",
+                                 value: Self.dateText(Date(timeIntervalSince1970: Double(store.serverMemberExpiresAt) / 1000)),
+                                 tint: Theme.ink2)
+            }
+        }
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Theme.ink.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+
     private func planCard(id: String, title: String, price: String, subtitle: String, badge: String?) -> some View {
         let active = store.activeProductID == id
         return VStack(alignment: .leading, spacing: 10) {
@@ -233,7 +268,8 @@ struct MembershipView: View {
                         ProgressView()
                             .tint(.white)
                     }
-                    Text(active ? "当前订阅中" : "订阅\(title)")
+                    Text(active ? "当前订阅中"
+                         : (store.isExpiredMember ? "续费\(title)" : "订阅\(title)"))
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundColor(.white)

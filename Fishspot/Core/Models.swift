@@ -14,10 +14,16 @@ struct Account: Codable, Identifiable, Equatable {
     let member: Bool?
     /// 服务端会员方案：monthly / yearly，空字符串表示未指定方案
     let memberPlan: String?
+    /// 曾经是会员但当前已到期/不再续费：仅保留已同步至云端素材的查看与下载
+    let memberExpired: Bool?
+    /// 会员到期时间（毫秒时间戳，0 表示不适用/后台手动开通）
+    let memberExpiresAt: Int?
 
     var isAdmin: Bool { role == "超级管理员" || role == "运营管理员" }
     var isMemberAccount: Bool { member ?? false }
     var serverMemberPlan: String { memberPlan ?? "" }
+    var serverMemberExpired: Bool { memberExpired ?? false }
+    var serverMemberExpiresAt: Int { memberExpiresAt ?? 0 }
 }
 
 struct LoginResponse: Codable {

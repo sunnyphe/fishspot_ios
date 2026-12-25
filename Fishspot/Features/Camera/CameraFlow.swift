@@ -532,9 +532,9 @@ private struct PhotoAddPage: View {
             app.markFreshSpot(spot.key)
         }
         if userNamed {
-            app.showToast(SyncService.shared.localOnly ? "已保存到本机" : "已添加钓点「\(unique)」")
+            app.showToast(SyncService.shared.canBackupToCloud ? "已添加钓点「\(unique)」" : "已保存到本机")
         } else {
-            app.showToast(SyncService.shared.localOnly ? "已保存到本机，正在查询钓点名称…" : "已添加钓点，正在查询钓点名称…")
+            app.showToast(SyncService.shared.canBackupToCloud ? "已添加钓点，正在查询钓点名称…" : "已保存到本机，正在查询钓点名称…")
         }
         dismiss()
     }

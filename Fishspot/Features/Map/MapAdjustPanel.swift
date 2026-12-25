@@ -91,6 +91,19 @@ enum MediaPositionSave {
             return ("位置已保存", true)
         }
 
+        // 会员已到期：云端素材只读；本地素材仍可调整位置
+        if !service.canBackupToCloud {
+            guard let uuid = media.uuid, !uuid.isEmpty, service.hasMedia(uuid: uuid) else {
+                return ("这条素材不存在或已被删除", false)
+            }
+            if service.isLocalMedia(uuid: uuid) {
+                _ = service.localUpdateMedia(uuid: uuid, fields: target)
+                app.applySyncResult()
+                return ("位置已保存", true)
+            }
+            return ("会员已到期，云端素材仅支持查看和下载", false)
+        }
+
         // 还在上传队列里的素材：服务端没有这条记录，PATCH /api/media/0 只会失败。
         // 直接说明原因，别让用户以为保存成功了（本地队列也不存坐标，改了也没用）
         guard !media.isLocalOnly, media.id != 0,

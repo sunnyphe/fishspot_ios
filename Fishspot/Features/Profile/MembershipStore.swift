@@ -21,8 +21,27 @@ final class MembershipStore: ObservableObject {
     @Published private(set) var serverMember = false
     /// 服务端会员方案：monthly / yearly（空字符串表示未指定）。
     @Published private(set) var serverMemberPlan = ""
+    /// 服务端标记：曾经是会员但当前已到期/不再续费。
+    @Published private(set) var serverMemberExpired = false
+    /// 服务端返回的会员到期时间（毫秒时间戳，0 表示不适用）。
+    @Published private(set) var serverMemberExpiresAt = 0
+    /// 本机 App Store 交易历史中存在该订阅（含已过期/已退款）。
+    @Published private(set) var hasPurchaseHistory = false
     /// 最终会员状态：App Store 订阅或服务端授予，任一有效即为会员。
     @Published private(set) var isMember = false
+    /// 曾经是付费会员但当前已失效：仅可查看/下载已同步至云端的素材，不能再做云端备份。
+    @Published private(set) var isExpiredMember = false
+
+    /// 当前登录账号 ID（用于 StoreKit appAccountToken 与服务端通知关联）
+    var accountId: Int?
+    /// 服务端核验交易后返回最新账号信息时回调（AppState 用它更新 account/mediaToken）
+    var onServerAccountUpdated: ((Account) -> Void)?
+
+    /// 本机订阅账号关联 token：00000000-0000-0000-0000-<12 位十六进制账号 ID>
+    private var appAccountToken: UUID? {
+        guard let id = accountId, id > 0 else { return nil }
+        return UUID(uuidString: String(format: "00000000-0000-0000-0000-%012llx", UInt64(id)))
+    }
 
     private init() {
         Task { [weak self] in
@@ -43,16 +62,35 @@ final class MembershipStore: ObservableObject {
         }
     }
 
-    func setServerMember(_ value: Bool, plan: String = "") {
+    func setServerMember(_ value: Bool, plan: String = "", expired: Bool = false,
+                         expiresAt: Int = 0) {
         let normalizedPlan = value ? plan.lowercased() : ""
-        guard serverMember != value || serverMemberPlan != normalizedPlan else { return }
+        let normalizedExpired = value ? false : expired
+        let normalizedExpires = max(0, expiresAt)
+        guard serverMember != value || serverMemberPlan != normalizedPlan
+                || serverMemberExpired != normalizedExpired
+                || serverMemberExpiresAt != normalizedExpires else { return }
         serverMember = value
         serverMemberPlan = normalizedPlan
+        serverMemberExpired = normalizedExpired
+        serverMemberExpiresAt = normalizedExpires
+        recomputeMembership()
+    }
+
+    /// 退出登录：清掉账号维度的会员状态（本机订阅凭证仍由 StoreKit 管理）
+    func resetForLogout() {
+        serverMember = false
+        serverMemberPlan = ""
+        serverMemberExpired = false
+        serverMemberExpiresAt = 0
+        hasPurchaseHistory = false
+        accountId = nil
         recomputeMembership()
     }
 
     private func recomputeMembership() {
         isMember = activeProductID != nil || serverMember
+        isExpiredMember = !isMember && (serverMemberExpired || hasPurchaseHistory)
     }
 
     func product(for id: String) -> Product? {
@@ -87,7 +125,45 @@ final class MembershipStore: ObservableObject {
         }
         activeProductID = active
         activeExpirationDate = expiry
+
+        // 遍历全部交易：找出最近一次订阅（含已过期/退款），用于判断「曾经是会员」
+        // 并把签名交易上报服务端，由服务端验签后写入会员状态。
+        var latestDate = Date.distantPast
+        var latestJWS: String?
+        var history = false
+        for await result in Transaction.all {
+            guard let transaction = try? checkVerified(result) else { continue }
+            guard transaction.productID == Self.monthlyID || transaction.productID == Self.yearlyID else { continue }
+            history = true
+            let stamp = transaction.expirationDate ?? transaction.purchaseDate
+            if latestJWS == nil || stamp > latestDate {
+                latestDate = stamp
+                latestJWS = result.jwsRepresentation
+            }
+        }
+        hasPurchaseHistory = history
         recomputeMembership()
+        if let jws = latestJWS {
+            await reportTransaction(jws)
+        }
+    }
+
+    /// 把 StoreKit 签名交易上报服务端核验；失败（离线/测试环境）不打断本地状态
+    private func reportTransaction(_ jws: String) async {
+        guard !jws.isEmpty, APIClient.shared.token != nil else { return }
+        struct Resp: Decodable { let ok: Bool?; let account: Account? }
+        do {
+            let resp: Resp = try await APIClient.shared.post(
+                "/api/me/membership/appstore", json: ["signedTransaction": jws])
+            if let acc = resp.account {
+                setServerMember(acc.isMemberAccount, plan: acc.serverMemberPlan,
+                                expired: acc.serverMemberExpired,
+                                expiresAt: acc.serverMemberExpiresAt)
+                onServerAccountUpdated?(acc)
+            }
+        } catch {
+            // 网络不可用或测试环境校验失败：保持本地 StoreKit 状态，下次刷新再报
+        }
     }
 
     func purchase(_ id: String) async {
@@ -100,7 +176,12 @@ final class MembershipStore: ObservableObject {
         purchasing = true
         defer { purchasing = false }
         do {
-            let result = try await product.purchase()
+            let result: Product.PurchaseResult
+            if let token = appAccountToken {
+                result = try await product.purchase(options: [.appAccountToken(token)])
+            } else {
+                result = try await product.purchase()
+            }
             switch result {
             case .success(let verification):
                 let transaction = try checkVerified(verification)
