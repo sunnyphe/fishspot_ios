@@ -31,28 +31,32 @@ jobs:
                       return json.load(r)
               except urllib.error.HTTPError as e:
                   return {'_error': e.code, '_body': e.read().decode()[:800]}
-          def brief(d):
+          def rows(d):
               if '_error' in d: return d
+              data = d.get('data', [])
+              if isinstance(data, dict): data = [data]
               out = []
-              for it in d.get('data', []):
+              for it in data:
                   a = it.get('attributes', {})
                   row = {'id': it.get('id'), 'type': it.get('type')}
-                  for k in ('versionString','appStoreState','platform','state','submittedDate','createdDate','name','reviewType','subscriptionPeriod','productId'):
+                  for k in ('versionString','appStoreState','platform','state','submittedDate','createdDate','name','reviewType','subscriptionPeriod','productId','bundleId','primaryLocale','sku'):
                       if k in a: row[k] = a[k]
                   out.append(row)
-              return {'rows': out, 'included': [{'type': i.get('type'), 'id': i.get('id'), 'attrs': {k:v for k,v in i.get('attributes',{}).items() if k in ('state','name','productId','subscriptionPeriod')}} for i in d.get('included', [])]}
+              inc = d.get('included', [])
+              return {'rows': out, 'included': [{'type': i.get('type'), 'id': i.get('id'), 'attrs': {k:v for k,v in i.get('attributes',{}).items() if k in ('state','name','productId','subscriptionPeriod','versionString','appStoreState')}} for i in inc]}
 
           print('=== APP ===')
-          print(json.dumps(brief(get('/v1/apps/6847605708')), ensure_ascii=False))
+          print(json.dumps(rows(get('/v1/apps/6847605708')), ensure_ascii=False))
           print('=== VERSIONS ===')
           v = get('/v1/apps/6847605708/appStoreVersions?filter[platform]=IOS&limit=10&include=build')
-          print(json.dumps(brief(v), ensure_ascii=False, indent=1))
+          print(json.dumps(rows(v), ensure_ascii=False, indent=1))
           print('=== REVIEW SUBMISSIONS ===')
-          rs = get('/v1/apps/6847605708/reviewSubmissions?limit=10&include=items,appStoreVersionForReview')
-          print(json.dumps(rs, ensure_ascii=False)[:6000])
-          for it in v.get('data', [])[:3]:
+          rs = get('/v1/apps/6847605708/reviewSubmissions?limit=10&include=items')
+          print(json.dumps(rs, ensure_ascii=False)[:8000])
+          vd = v.get('data', []) if isinstance(v.get('data'), list) else []
+          for it in vd[:3]:
               print('=== REVIEW DETAIL', it['id'], '===')
-              print(json.dumps(get('/v1/appStoreVersions/%s/appStoreReviewDetail' % it['id']), ensure_ascii=False)[:1500])
+              print(json.dumps(get('/v1/appStoreVersions/%s/appStoreReviewDetail' % it['id']), ensure_ascii=False)[:2000])
           print('=== SUBSCRIPTIONS ===')
-          print(json.dumps(brief(get('/v1/apps/6847605708/subscriptionGroups?limit=10&include=subscriptions')), ensure_ascii=False)[:4000])
+          print(json.dumps(rows(get('/v1/apps/6847605708/subscriptionGroups?limit=10&include=subscriptions')), ensure_ascii=False)[:5000])
           PY
